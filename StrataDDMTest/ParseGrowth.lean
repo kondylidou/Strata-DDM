@@ -10,8 +10,10 @@ meta import StrataDDM.Integration.Lean
 /-!
 # Inputs whose shape could make elaboration grow faster than the input
 
-The parser memoizes each category at each position, so it does not parse a shared
-subtree twice; the checks here are about the elaborator that runs on its result.
+The parser memoizes each category at each position (and parser context, such as the
+precedence), so it does not parse a shared subtree twice. Most checks here are about the
+elaborator that runs on its result; the ones on ambiguous ops with list arguments are
+about the memo table itself.
 
 * `amb n`: `n` nested uses of two ops with the same syntax (`h1`, `h2`).
   Every level is ambiguous, so the parser returns nested `choice` nodes whose
@@ -23,6 +25,18 @@ subtree twice; the checks here are about the elaborator that runs on its result.
 * The same for an ambiguous datatype or function inside a block whose names are
   registered before its members are elaborated (`preRegisterTypes`,
   `preRegisterFunctions`).
+* `nestList "k" n`: `n` nested uses of two ops whose argument is a list (`k [k [a]]`),
+  for each of the parser's list combinators (`k`, `p`, `q`, `r`: comma-separated and
+  `Seq`, each possibly empty or `@[nonempty]`); the same for an op with a list next to
+  one with a single argument (`m`, `s`, `t`, `u`, one per combinator, and `n`, `m`
+  declared in the other order); `nestPrefix "v" n`, the same pair with the argument
+  last (`v v a`), where the parser reads it at the op's precedence instead of 0; and
+  `kPair n`, ambiguous lists of two elements. At each level, the second alternative
+  finds in the memo table what the first one parsed, so the allocations grow linearly
+  in `n`; a parser that parsed the list once per alternative would double them at each
+  level.
+* `hInList n`: `n` nested ambiguous ops inside one list element, `[h h … h a]`; the
+  alternatives share the memo entries made inside the element.
 * `neg n`: `n` nested prefix ops (`- - - a`), a spine of depth `n`; `plus n` is a
   left-associative chain (`a + a + a`), a spine down the first children.
   The elaborator asks for the source range of every op node; the parser stamps each op
@@ -51,6 +65,32 @@ op h2 (x : E) : E => "h " x;
 op neg (x : E) : E => @[prec(50)] "-" x;
 op plus (x : E, y : E) : E => @[prec(20), leftassoc] x " + " y;
 op list (xs : CommaSepBy E) : E => "[" xs "]";
+
+// Ambiguous ops with list arguments: two with a list, for each list combinator.
+op k1 (xs : CommaSepBy E) : E => "k [" xs "]";
+op k2 (xs : CommaSepBy E) : E => "k [" xs "]";
+op p1 (@[nonempty] xs : CommaSepBy E) : E => "p [" xs "]";
+op p2 (@[nonempty] xs : CommaSepBy E) : E => "p [" xs "]";
+op q1 (xs : Seq E) : E => "q [" xs "]";
+op q2 (xs : Seq E) : E => "q [" xs "]";
+op r1 (@[nonempty] xs : Seq E) : E => "r [" xs "]";
+op r2 (@[nonempty] xs : Seq E) : E => "r [" xs "]";
+// A list next to a single argument. The parser tries the later declaration first, so `m`
+// tries the single argument first and `n` the list.
+op m1 (xs : CommaSepBy E) : E => "m [" xs "]";
+op m2 (x : E) : E => "m [" x "]";
+op n2 (x : E) : E => "n [" x "]";
+op n1 (xs : CommaSepBy E) : E => "n [" xs "]";
+op s1 (@[nonempty] xs : CommaSepBy E) : E => "s [" xs "]";
+op s2 (x : E) : E => "s [" x "]";
+op t1 (xs : Seq E) : E => "t [" xs "]";
+op t2 (x : E) : E => "t [" x "]";
+op u1 (@[nonempty] xs : Seq E) : E => "u [" xs "]";
+op u2 (x : E) : E => "u [" x "]";
+// A list next to a single argument, with the argument last: the parser reads it at the
+// op's precedence (the maximum), not at 0 as between brackets.
+op v1 (xs : CommaSepBy E) : E => "v " xs;
+op v2 (x : E) : E => "v " x;
 
 // A trailing optional element.
 category Suf;
@@ -425,5 +465,73 @@ def parseNeg (n : Nat) : Lean.CoreM Unit := do
   for text in [neg 10000, plus 10000] do
     let msgs ← elabMessages text
     unless msgs.isEmpty do throwError "unexpected messages: {msgs}"
+
+/-- `w [w [ … w [a] … ]]`, with `n` levels of `w [`. -/
+def nestList (w : String) (n : Nat) : String :=
+  "program ParseGrowth;\neval " ++ String.join (List.replicate n (w ++ " [")) ++ "a"
+    ++ String.join (List.replicate n "]") ++ ";\n"
+
+/-- `w w … w a`, with `n` levels of `w`. -/
+def nestPrefix (w : String) (n : Nat) : String :=
+  "program ParseGrowth;\neval " ++ String.join (List.replicate n (w ++ " ")) ++ "a;\n"
+
+/-- `k [h a, k [h a, … a]]`: ambiguous lists of two elements, each first element
+ambiguous too. -/
+def kPair (n : Nat) : String :=
+  "program ParseGrowth;\neval " ++ String.join (List.replicate n "k [h a, ") ++ "a"
+    ++ String.join (List.replicate n "]") ++ ";\n"
+
+/-- `[h h … h a]`: `n` nested ambiguous ops inside one list element. -/
+def hInList (n : Nat) : String :=
+  "program ParseGrowth;\neval [" ++ String.join (List.replicate n "h ") ++ "a];\n"
+
+/-- The families of ambiguous ops with list arguments. -/
+def listFamilies : List (String × (Nat → String)) :=
+  [("k", nestList "k"), ("p", nestList "p"), ("q", nestList "q"), ("r", nestList "r"),
+   ("m", nestList "m"), ("n", nestList "n"), ("s", nestList "s"), ("t", nestList "t"),
+   ("u", nestList "u"), ("v", nestPrefix "v"), ("kPair", kPair), ("hInList", hInList)]
+
+-- Each family reports one error, for its outermost ambiguous op.
+/--
+info: [("k", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.k1, ParseGrowth.k2]\n"]),
+  ("p", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.p1, ParseGrowth.p2]\n"]),
+  ("q", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.q1, ParseGrowth.q2]\n"]),
+  ("r", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.r1, ParseGrowth.r2]\n"]),
+  ("m", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.m1, ParseGrowth.m2]\n"]),
+  ("n", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.n1, ParseGrowth.n2]\n"]),
+  ("s", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.s1, ParseGrowth.s2]\n"]),
+  ("t", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.t1, ParseGrowth.t2]\n"]),
+  ("u", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.u1, ParseGrowth.u2]\n"]),
+  ("v", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.v1, ParseGrowth.v2]\n"]),
+  ("kPair", ["<growth>:2:5: error: Parsing ambiguity: the input parses as each of [ParseGrowth.k1, ParseGrowth.k2]\n"]),
+  ("hInList",
+    ["<growth>:2:6: error: Parsing ambiguity: the input parses as each of [ParseGrowth.h1, ParseGrowth.h2]\n"])]
+-/
+#guard_msgs in
+#eval listFamilies.mapM fun (name, mk) => return (name, ← elabMessages (mk 1))
+
+-- The memo table keeps ambiguous ops with list arguments linear: multiplying `n` by 4, from
+-- 4 to 16, must multiply the allocations beyond those of `n = 1` by less than 8 (15/3 = 5 if
+-- linear; 255/15 = 17 if quadratic; about 2^12 if each level parsed its brackets once per
+-- alternative). A cost that grows like `n log n` sits at the bound, and a small quadratic
+-- term next to a large linear one passes. A first call warms up. Every family runs, and
+-- the error names each one whose allocations grow too fast; a family whose messages are
+-- not one ambiguity error stops the check.
+#guard_msgs in
+#eval do
+  let mut failed : Array String := #[]
+  for ((name, mk) : String × (Nat → String)) in listFamilies do
+    let run (n : Nat) : Lean.CoreM Unit := do
+      let msgs ← elabMessages (mk n)
+      unless msgs.length == 1 && (msgs.head!.splitOn "Parsing ambiguity").length == 2 do
+        throwError "{name}, n = {n}: unexpected messages: {msgs}"
+    let _ ← allocations (run 1)
+    let a1 ← allocations (run 1)
+    let a4 ← allocations (run 4)
+    let a16 ← allocations (run 16)
+    unless a1 < a4 && a4 < a16 && a16 - a1 < 8 * (a4 - a1) do
+      failed := failed.push s!"{name}: from {a4 - a1} to {a16 - a1}"
+  unless failed.isEmpty do
+    throwError "allocations beyond n = 1, when `n` grew from 4 to 16, grew {failed}"
 
 end
