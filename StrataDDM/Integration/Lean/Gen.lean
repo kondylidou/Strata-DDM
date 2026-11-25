@@ -316,6 +316,7 @@ def declaredCategories : Std.HashMap CategoryName Name := .ofList [
   (q`Init.Num, ``Nat),
   (q`Init.Decimal, ``Decimal),
   (q`Init.Str, ``String),
+  (q`Init.UStr, ``UStrLit),
   (q`Init.ByteArray, ``ByteArray),
   (q`Init.Bool, ``Bool)
 ]
@@ -886,6 +887,11 @@ partial def toAstApplyArg (vn : Name) (cat : SyntaxCat)
       ``(ArgF.strlit default $v)
     else
       return annToAst ``ArgF.strlit v
+  | q`Init.UStr =>
+    if !addAnn then
+      ``(OfAstM.toAstUStrlit default $v)
+    else
+      return annToAst ``OfAstM.toAstUStrlit v
   | q`Init.Decimal =>
     if !addAnn then
       ``(ArgF.decimal default $v)
@@ -1143,6 +1149,11 @@ partial def genOfAstArgTerm (varName : String) (cat : SyntaxCat)
       ``(OfAstM.ofAnnStrlitM $e)
     else
       ``(OfAstM.ofStrlitM $e)
+  | q`Init.UStr =>
+    if addAnn then
+      ``(OfAstM.ofAnnUStrlitM $e)
+    else
+      ``(OfAstM.ofUStrlitM $e)
   | q`Init.Decimal =>
     if addAnn then
       ``(OfAstM.ofAnnDecimalM $e)

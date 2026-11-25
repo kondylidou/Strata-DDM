@@ -31,6 +31,7 @@ private def initPrimitiveCats : BuiltinM Unit := do
   declareAtomicCat q`Init.ByteArray
   declareAtomicCat q`Init.Decimal
   declareAtomicCat q`Init.Str
+  declareAtomicCat q`Init.UStr
 
   declareCat q`Init.Bool
   declareOp {

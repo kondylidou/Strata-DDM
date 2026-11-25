@@ -261,6 +261,8 @@ structure FormatOptions where
   alwaysParen : Bool := false
   /-- Override string-literal rendering for a consumer-specific concrete syntax. -/
   customStringEscaper : Option (String → String) := none
+  /-- Print `Init.UStr` literals with ASCII characters only (`UStrLit.formatAscii`). -/
+  asciiStringLiterals : Bool := false
   /-- Force a format mode per literal kind (e.g. `"decimal"`), overriding any
       dialect-declared spec. An absent entry means "use each type's default". -/
   formatModes : Std.HashMap String FormatMode := {}
@@ -530,6 +532,46 @@ instance {α} : ToStrataFormat (SyntaxCatF α)  where
 
 end SyntaxCatF
 
+/-- Whether text `t` starts a string literal: a quote, or a prefix (`cp`, `u8`, `u16`, `u32`)
+and a quote. -/
+private def startsStringLit (t : String) : Bool :=
+  t.startsWith "\"" ||
+    StrKind.all.any fun k => !k.litPrefix.isEmpty && t.startsWith (k.litPrefix ++ "\"")
+
+/-- The first text `f` renders, `" "` if it begins with a line break, or `none` if it renders
+nothing. A string literal is a single text, so this begins with the whole literal. -/
+private partial def firstText? : Format → Option String
+  | .text s => if s.isEmpty then none else some s
+  | .line => some " "
+  | .nest _ f | .group f _ | .tag _ f => firstText? f
+  | .append a b => (firstText? a).orElse fun _ => firstText? b
+  | _ => none
+
+/-- The last character `f` renders, `' '` for a line break, or `none` if it renders nothing. -/
+private partial def lastChar? : Format → Option Char
+  | .text s => s.back?
+  | .line => some ' '
+  | .nest _ f | .group f _ | .tag _ f => lastChar? f
+  | .append a b => (lastChar? b).orElse fun _ => lastChar? a
+  | _ => none
+
+/-- Whether the lexer reads `c` as part of a name (`Parser.strataIsIdRest`, which this module
+cannot import): written right before a string literal, such a character joins the literal's prefix
+to the name, or the name to the literal. -/
+private def joinsName (c : Char) : Bool := isIdContinue c || c == '\''
+
+/-- `fs` joined, with a space between a string literal and the name, number or other word printed
+right before it, which would otherwise read back as one token: `x` and `cp"e"` as the name `xcp`
+and an unprefixed literal, `u8` and `"a"` as one prefixed literal. `last` is the last character
+printed before `fs`; atoms that print nothing, such as an absent option, are looked through. -/
+private def joinAtoms (fs : List Format) (last : Option Char := none) : Format :=
+  match fs with
+  | [] => .nil
+  | f :: rest =>
+    let sep := (last.map joinsName).getD false && ((firstText? f).map startsStringLit).getD false
+    let last := (lastChar? f).orElse fun _ => last
+    (if sep then Format.text " " ++ f else f) ++ joinAtoms rest last
+
 /--
 This pretty prints the argument an op atom has.
 -/
@@ -546,7 +588,7 @@ private def SyntaxDefAtom.formatArgs (opts : FormatOptions) (args : Array PrecFo
         r
   | .str s => format s
   | .indent n f =>
-    let r := Format.join (f.attach.map (fun ⟨a, _⟩ => a.formatArgs opts args) |>.toList)
+    let r := joinAtoms (f.attach.map (fun ⟨a, _⟩ => a.formatArgs opts args) |>.toList)
     .nest n r
 
 private def ppOp (opts : FormatOptions) (stx : SyntaxDef) (args : Array PrecFormat) : PrecFormat :=
@@ -556,7 +598,7 @@ private def ppOp (opts : FormatOptions) (stx : SyntaxDef) (args : Array PrecForm
       args[0]
     else
       panic! "passthrough requires one argument"
-  | .std atoms prec => ⟨Format.join ((·.formatArgs opts args) <$> atoms).toList, prec⟩
+  | .std atoms prec => ⟨joinAtoms ((·.formatArgs opts args) <$> atoms).toList, prec⟩
 
 private abbrev FormatM := ReaderT FormatContext (StateM FormatState)
 
@@ -644,6 +686,10 @@ private partial def ArgF.mformatM {α} : ArgF α → FormatM PrecFormat
     let ctx ← read
     let escape := ctx.opts.customStringEscaper.getD escapeStringLit
     return .atom (.text (escape s))
+| .ustrlit _ kind elems => do
+    let v : UStrLit := { kind, elems }
+    let txt := if (← read).opts.asciiStringLiterals then v.formatAscii else v.format
+    return .atom (.text txt)
 | .bytes _ v => return .atom <| .text <| ByteArray.escapeBytes v
 | .option _ ma =>
   match ma with
@@ -652,8 +698,7 @@ private partial def ArgF.mformatM {α} : ArgF α → FormatM PrecFormat
 | .seq _ sep entries => do
   match sep with
   | .none =>
-    .atom <$> entries.foldlM (init := .nil) fun p a =>
-      return (p ++ (← a.mformatM).format)
+    .atom <$> joinAtoms <$> (entries.toList.mapM fun a => return (← a.mformatM).format)
   | .comma =>
     if z : entries.size = 0 then
       pure (.atom .nil)
@@ -979,8 +1024,8 @@ protected def formatState (p : Program) : FormatState where
 protected def format (p : Program) (opts : FormatOptions := {}) : Format :=
   let c := p.formatContext opts
   let s := p.formatState
-  p.commands.foldl (init := f!"program {p.dialect};\n") fun f cmd =>
-    f ++ (mformat cmd c s).format
+  joinAtoms <| f!"program {p.dialect};\n" ::
+    p.commands.toList.map fun cmd => (mformat cmd c s).format
 
 protected def toString (p : Program) (opts : FormatOptions := {}) : String :=
   p.format opts |>.render

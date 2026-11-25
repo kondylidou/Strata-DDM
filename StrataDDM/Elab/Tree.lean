@@ -248,6 +248,8 @@ abbrev DecimalInfo := ConstInfo Decimal
 
 abbrev StrlitInfo := ConstInfo String
 
+abbrev UStrlitInfo := ConstInfo UStrLit
+
 structure OptionInfo extends ElabInfo where
   deriving Inhabited, Repr
 
@@ -266,6 +268,7 @@ inductive Info
 | ofNumInfo (info : NumInfo)
 | ofDecimalInfo (info : DecimalInfo)
 | ofStrlitInfo (info : StrlitInfo)
+| ofUStrlitInfo (info : UStrlitInfo)
 | ofBytesInfo (info : ConstInfo ByteArray)
 | ofOptionInfo (info : OptionInfo)
 | ofSeqInfo (info : SeqInfo)
@@ -299,6 +302,7 @@ def elabInfo (info : Info) : ElabInfo :=
   | .ofNumInfo info => info.toElabInfo
   | .ofDecimalInfo info => info.toElabInfo
   | .ofStrlitInfo info => info.toElabInfo
+  | .ofUStrlitInfo info => info.toElabInfo
   | .ofBytesInfo info => info.toElabInfo
   | .ofOptionInfo info => info.toElabInfo
   | .ofSeqInfo info => info.toElabInfo
@@ -339,6 +343,7 @@ def arg : Tree → Arg
   | .ofNumInfo info => .num info.loc info.val
   | .ofDecimalInfo info => .decimal info.loc info.val
   | .ofStrlitInfo info => .strlit info.loc info.val
+  | .ofUStrlitInfo info => .ustrlit info.loc info.val.kind info.val.elems
   | .ofBytesInfo info => .bytes info.loc info.val
   | .ofOptionInfo _ =>
     let r :=
@@ -361,7 +366,8 @@ def resultContext (t : Tree) : TypingContext :=
   | .ofOperationInfo info => info.resultCtx
   | .ofCatInfo info => info.inputCtx
   | .ofExprInfo _ | .ofTypeInfo _ => t.info.inputCtx
-  | .ofIdentInfo _ | .ofNumInfo _ | .ofDecimalInfo _ | .ofStrlitInfo _ | .ofBytesInfo .. => t.info.inputCtx
+  | .ofIdentInfo _ | .ofNumInfo _ | .ofDecimalInfo _ | .ofStrlitInfo _ | .ofUStrlitInfo _
+    | .ofBytesInfo .. => t.info.inputCtx
   | .ofOptionInfo info =>
     if p : t.children.size > 0 then
       have q : sizeOf t[0] < sizeOf t := sizeOf_children _ _ _

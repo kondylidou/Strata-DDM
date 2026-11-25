@@ -13,6 +13,7 @@ public import StrataDDM.Util.ByteArray
 import all StrataDDM.Util.ByteArray
 public import StrataDDM.Util.Decimal
 public import StrataDDM.Util.SourceRange
+public import StrataDDM.Util.UStr
 import all StrataDDM.Util.DecideProp
 
 set_option autoImplicit false
@@ -264,6 +265,8 @@ inductive ArgF (α : Type) : Type where
 | num (ann : α) (v : Nat)
 | decimal (ann : α) (v : Decimal)
 | strlit (ann : α) (i : String)
+  /-- A string literal of category `Init.UStr`: its carrier and elements. -/
+| ustrlit (ann : α) (kind : StrKind) (elems : Array Nat)
 | bytes (ann : α) (a : ByteArray)
 | option (ann : α) (l : Option (ArgF α))
 | seq (ann : α) (sep : SepFormat) (l : Array (ArgF α))
@@ -289,6 +292,7 @@ def ArgF.ann {α : Type} : ArgF α → α
 | .decimal ann _ => ann
 | .bytes ann _ => ann
 | .strlit ann _ => ann
+| .ustrlit ann _ _ => ann
 | .option ann _ => ann
 | .seq ann _ _ => ann
 
@@ -367,6 +371,7 @@ def ArgF.mapAnnM {α β} {m} [Monad m] (a : ArgF α) (f : α → m β)
   | .num ann v => return .num (← f ann) v
   | .decimal ann v => return .decimal (← f ann) v
   | .strlit ann i => return .strlit (← f ann) i
+  | .ustrlit ann k es => return .ustrlit (← f ann) k es
   | .bytes ann b => return .bytes (← f ann) b
   | .option ann none => return .option (← f ann) none
   | .option ann (some a) =>
@@ -448,6 +453,7 @@ private def ArgF.beq {α} [BEq α] (a1 a2 : ArgF α) : Bool :=
   | .num a1 n1, .num a2 n2 => a1 == a2 && n1 == n2
   | .decimal a1 v1, .decimal a2 v2 => a1 == a2 && v1 == v2
   | .strlit a1 i1, .strlit a2 i2 => a1 == a2 && i1 == i2
+  | .ustrlit a1 k1 e1, .ustrlit a2 k2 e2 => a1 == a2 && k1 == k2 && e1 == e2
   | .bytes a1 b1, .bytes a2 b2 => a1 == a2 && b1 == b2
   | .option a1 o1, .option a2 o2 => a1 == a2 &&
     match o1,o2 with
@@ -1682,7 +1688,8 @@ partial def foldOverArgBindingSpecs {α β}
     : β :=
   match a with
   | .op op => op.foldBindingSpecs m f init
-  | .expr _ | .type _ | .cat _ | .ident .. | .num .. | .decimal .. | .bytes .. | .strlit .. => init
+  | .expr _ | .type _ | .cat _ | .ident .. | .num .. | .decimal .. | .bytes .. | .strlit ..
+  | .ustrlit .. => init
   | .option _ none => init
   | .option _ (some a) => foldOverArgBindingSpecs m f init a
   | .seq _ _ a => a.attach.foldl (init := init) fun init ⟨a, _⟩ => foldOverArgBindingSpecs m f init a

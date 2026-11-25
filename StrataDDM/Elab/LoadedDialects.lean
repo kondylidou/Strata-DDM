@@ -49,7 +49,8 @@ def initParsers : Parser.ParsingContext where
     (q`Init.Num, Parser.numLit),
     (q`Init.ByteArray, Parser.byteArray),
     (q`Init.Decimal, Parser.decimalLit),
-    (q`Init.Str, Parser.strLit)
+    (q`Init.Str, Parser.strLit),
+    (q`Init.UStr, Parser.ustrLit)
   ]
 
 def DialectParsers.ofDialectsWith (pctx : Parser.ParsingContext)

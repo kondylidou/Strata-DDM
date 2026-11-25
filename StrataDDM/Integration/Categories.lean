@@ -15,6 +15,7 @@ def primitiveCategories : Std.HashSet QualifiedIdent := Std.HashSet.ofList [
   q`Init.Num,
   q`Init.Decimal,
   q`Init.Str,
+  q`Init.UStr,
   q`Init.ByteArray,
   q`Init.Bool
 ]

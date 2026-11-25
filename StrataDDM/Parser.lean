@@ -519,6 +519,14 @@ partial def parseByteContent (startPos : String.Pos.Raw) : ParserFn := fun c s =
     | .ok (_, e) =>
       mkNodeToken bytesLitKind startPos c (s.setPos e)
 
+/--
+Scan a string literal token from just after its opening quote through its closing quote, where
+`startPos` is the start of the token (its prefix, if any). Escapes are not interpreted here: a
+backslash only keeps the next character from closing the literal. The two string-literal
+categories read different escape grammars from the same token, `Init.Str` Lean's and
+`Init.UStr` the one of `UStrLit.decode`, so each category's parser (`strLit`, `ustrLit`) checks
+its own.
+-/
 partial def strLitFnAux (startPos : String.Pos.Raw) : ParserFn := fun c s =>
   let i     := s.pos
   if h : c.atEnd i then s.mkUnexpectedErrorAt "unterminated string literal" startPos
@@ -527,8 +535,25 @@ partial def strLitFnAux (startPos : String.Pos.Raw) : ParserFn := fun c s =>
     let s    := s.setPos (c.next' i h)
     if curr == '\"' then
       mkNodeToken strLitKind startPos c s
-    else if curr == '\\' then andthenFn quotedStringFn (strLitFnAux startPos) c s
+    else if curr == '\\' then
+      let j := s.pos
+      if h : c.atEnd j then s.mkUnexpectedErrorAt "unterminated string literal" startPos
+      else strLitFnAux startPos c (s.setPos (c.next' j h))
     else strLitFnAux startPos c s
+
+/--
+The length of the string-literal prefix (`cp`, `u8`, `u16` or `u32`, written immediately before
+the opening quote) at `i`, if there is one.
+-/
+private def strLitPrefixLength? (c : ParserContext) (i : String.Pos.Raw) : Option Nat :=
+  let i1 := c.next i
+  let i2 := c.next i1
+  let i3 := c.next i2
+  let (c1, c2, c3, c4) := (c.get i, c.get i1, c.get i2, c.get i3)
+  if ((c1 == 'c' && c2 == 'p') || (c1 == 'u' && c2 == '8')) && c3 == '"' then some 2
+  else if c1 == 'u' && ((c2 == '1' && c3 == '6') || (c2 == '3' && c3 == '2')) && c4 == '"' then
+    some 3
+  else none
 
 private def decodedStrLitFn (decode : StringLiteralDecoder) : ParserFn := fun c s =>
   let startPos := s.pos
@@ -548,6 +573,10 @@ private def tokenFnAux : ParserFn := fun c s =>
     match stringLiteralDecoderExt.getState c.env with
     | some decode => decodedStrLitFn decode c s
     | none => strLitFnAux i c (s.next c i)
+  else if let some n := (if (curr == 'c' || curr == 'u') &&
+      (stringLiteralDecoderExt.getState c.env).isNone then strLitPrefixLength? c i else none) then
+    -- A prefixed literal such as `u8"…"`: the prefix and the quote start one token.
+    strLitFnAux i c (s.setPos ⟨i.byteIdx + n + 1⟩)
   else if curr == '\'' && c.getNext i != '\'' then
     charLitFnAux i c (s.next c i)
   else if curr = 'b' ∧ c.getNext i = '\"' then
@@ -636,8 +665,49 @@ def decimalLit : Parser := {
   info := mkAtomicInfo "scientific"
 }
 
+/-- The text of the string literal token on top of the stack, and the position it starts at. -/
+private def strLitToken? (s : ParserState) : Option (String × String.Pos.Raw) :=
+  match s.stxStack.back with
+  | .node _ _ #[.atom info raw] => some (raw, info.getPos?.getD 0)
+  | _ => none
+
+/-- Replace the token on top of the stack with an error at `pos`. -/
+private def strLitError (s : ParserState) (msg : String) (pos : String.Pos.Raw) : ParserState :=
+  (s.shrinkStack (s.stackSize - 1)).mkUnexpectedErrorAt msg pos
+
+/--
+A string literal of category `Init.Str`: an unprefixed literal with Lean's escapes, whose value is
+a Lean `String`.
+-/
 def strLit : Parser := {
-  fn   := expectTokenFn strLitKind "string literal"
+  fn   := fun c s =>
+    let s := expectTokenFn strLitKind "string literal" c s
+    if s.hasError then s else
+    match strLitToken? s with
+    | some (raw, pos) =>
+      if !raw.startsWith "\"" then
+        strLitError s "a string literal with a prefix is not allowed here" pos
+      else if (Lean.Syntax.decodeStrLit raw).isNone then
+        strLitError s "invalid escape sequence in string literal" pos
+      else s
+    | none => s
+  info := mkAtomicInfo "str"
+}
+
+/--
+A string literal of category `Init.UStr`: an optional carrier prefix and the escapes of
+`UStrLit.decode`, whose value is a `UStrLit`. Errors point at the offending piece.
+-/
+def ustrLit : Parser := {
+  fn   := fun c s =>
+    let s := expectTokenFn strLitKind "string literal" c s
+    if s.hasError then s else
+    match strLitToken? s with
+    | some (raw, pos) =>
+      match UStrLit.decode raw with
+      | .ok _ => s
+      | .error (off, msg) => strLitError s msg ⟨pos.byteIdx + off⟩
+    | none => s
   info := mkAtomicInfo "str"
 }
 

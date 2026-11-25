@@ -172,6 +172,24 @@ def ofAnnStrlitM {α} [Repr α] : ArgF α → OfAstM (Ann String α)
 | .strlit ann val => pure { ann := ann, val := val }
 | a => .throwExpected "string literal" a
 
+/--
+The value of an `Init.UStr` argument. An `Init.Str` argument (`strlit` in Ion) is read as the
+unprefixed literal of its code points, which must then lie in the SMT-LIB alphabet.
+-/
+def ofUStrlitM {α} [Repr α] : ArgF α → OfAstM UStrLit
+| .ustrlit _ kind elems => pure { kind, elems }
+| a@(.strlit _ val) =>
+  let elems := val.toList.toArray.map Char.toNat
+  if elems.all (· < StrKind.smt.bound) then pure { kind := .smt, elems }
+  else .throwExpected "string literal in the SMT-LIB alphabet" a
+| a => .throwExpected "string literal" a
+
+def ofAnnUStrlitM {α} [Repr α] : ArgF α → OfAstM (Ann UStrLit α)
+| a => return { ann := a.ann, val := ← ofUStrlitM a }
+
+/-- The argument of an `Init.UStr` value. -/
+def toAstUStrlit {α} (ann : α) (v : UStrLit) : ArgF α := .ustrlit ann v.kind v.elems
+
 def ofBytesM {α} [Repr α] : ArgF α → OfAstM ByteArray
 | .bytes _ val => pure val
 | a => .throwExpected "byte array" a

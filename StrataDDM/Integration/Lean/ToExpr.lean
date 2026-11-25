@@ -164,6 +164,14 @@ private def ArgF.toExpr {α} [ToExpr α] : ArgF α → Lean.Expr
 | .num ann e => astAnnExpr! ArgF.num ann (toExpr e)
 | .decimal ann e => astAnnExpr! ArgF.decimal ann (toExpr e)
 | .strlit ann e => astAnnExpr! ArgF.strlit ann (toExpr e)
+| .ustrlit ann k es =>
+  let kindExpr := mkConst <| match k with
+    | .smt => ``StrKind.smt
+    | .cp => ``StrKind.cp
+    | .u8 => ``StrKind.u8
+    | .u16 => ``StrKind.u16
+    | .u32 => ``StrKind.u32
+  astAnnExpr! ArgF.ustrlit ann kindExpr (toExpr es)
 | .bytes ann a => astAnnExpr! ArgF.bytes ann (toExpr a)
 | .option ann a =>
   let tpe := ArgF.typeExpr α

@@ -594,6 +594,11 @@ protected def ArgF.toIon {α} [ToIon α]
         return .sexp #[ ionSymbol! "decimal", ← toIon ann, .decimal d]
       | .strlit ann s =>
         return .sexp #[ ionSymbol! "strlit", ← toIon ann, .string s]
+      | .ustrlit ann kind elems =>
+        -- `(ustrlit ann kind [e₀, e₁, …])`: a new head symbol, so a reader that predates it
+        -- rejects the form instead of misreading it.
+        return .sexp #[ ionSymbol! "ustrlit", ← toIon ann, .symbol (← internSymbol kind.name),
+          .list (elems.map fun e => .int (Int.ofNat e)) ]
       | .bytes ann a =>
         return .sexp #[ ionSymbol! "bytes", ← toIon ann, .blob a ]
       | .option ann o => do
@@ -732,6 +737,16 @@ protected def ArgF.fromIon {α} [FromIon α] (v : Ion SymbolId) : FromIonM (ArgF
     let ⟨p⟩ ← .checkArgCount "strlit" sexp 3
     .strlit <$> fromIon sexp[1]
             <*> .asString "String literal value" sexp[2]
+  | "ustrlit" =>
+    let ⟨p⟩ ← .checkArgCount "ustrlit" sexp 4
+    let ann ← fromIon sexp[1]
+    let kindName ← .asSymbolString "String literal kind" sexp[2]
+    let some kind := StrKind.ofName? kindName
+      | throw s!"Unknown string literal kind {kindName}."
+    let elems ← .asListOf "String literal elements" sexp[3] (.asNat "String literal element")
+    unless elems.all (· < kind.bound) do
+      throw s!"String literal element out of range for kind {kindName}."
+    pure <| .ustrlit ann kind elems
   | "bytes" =>
     let ⟨p⟩ ← .checkArgCount "bytes" sexp 3
     .bytes <$> fromIon sexp[1]

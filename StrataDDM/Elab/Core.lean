@@ -1672,6 +1672,21 @@ partial def catElaborator (c : SyntaxCat) : TypingContext → Syntax → ElabM T
         pure <| .node (.ofStrlitInfo info) #[]
       | none =>
         panic! s!"String not supported {stx} {stx.isStrLit?}"
+  | q`Init.UStr =>
+    fun tctx stx => do
+      let some loc := mkSourceRange? stx
+        | panic! "ustr missing source location"
+      -- `Parser.ustrLit` has already checked the literal, so decoding succeeds.
+      let some raw := stx.isLit? Lean.strLitKind
+        | logError loc s!"Expected a string literal, given {repr stx}"
+          pure default
+      match UStrLit.decode raw with
+      | .ok v =>
+        let info : UStrlitInfo := { inputCtx := tctx, loc := loc, val := v }
+        pure <| .node (.ofUStrlitInfo info) #[]
+      | .error (_, msg) =>
+        logError loc msg
+        pure default
   | q`Init.Type => elabType
   | q`Init.TypeP =>
       fun tctx stx => do
