@@ -247,6 +247,7 @@ instance : ToExpr FunctionIterScope where
   toExpr
   | .perConstructor => mkConst ``FunctionIterScope.perConstructor
   | .perField => mkConst ``FunctionIterScope.perField
+  | .fieldProjection => mkConst ``FunctionIterScope.fieldProjection
 
 end FunctionIterScope
 

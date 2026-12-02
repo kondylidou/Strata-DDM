@@ -241,7 +241,7 @@ private def initFunctionTemplateCats : BuiltinM Unit := do
   -- Function Template Syntax for Datatype Declarations
   -- =====================================================================
 
-  -- FunctionIterScope: perConstructor | perField
+  -- FunctionIterScope: perConstructor | perField | fieldProjection
   let FunctionIterScope := q`Init.FunctionIterScope
   declareCat FunctionIterScope
   declareOp {
@@ -255,6 +255,12 @@ private def initFunctionTemplateCats : BuiltinM Unit := do
     argDecls := .empty,
     category := FunctionIterScope,
     syntaxDef := .ofList [.str "perField"]
+  }
+  declareOp {
+    name := "scopeFieldProjection",
+    argDecls := .empty,
+    category := FunctionIterScope,
+    syntaxDef := .ofList [.str "fieldProjection"]
   }
 
   -- NamePatternPart: .literal "str" | .datatype | .constructor | .field

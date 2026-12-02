@@ -267,6 +267,7 @@ def translateFunctionIterScope (tree : Tree) : ElabM FunctionIterScope := do
   match opInfo.op.name with
   | q`Init.scopePerConstructor => return .perConstructor
   | q`Init.scopePerField => return .perField
+  | q`Init.scopeFieldProjection => return .fieldProjection
   | name => panic! s!"Unknown FunctionIterScope: {name.fullName}"
 
 /-- Translate a NamePatternPart syntax tree to the AST type -/

@@ -953,7 +953,7 @@ def evalBindingSpec
       let datatypeType :=
         mkDatatypeTypeRef loc datatypeIndex params.toArray
       let (gctx, errors) := gctx.expandFunctionTemplates
-        dialectName loc ident datatypeType info
+        dialectName loc ident datatypeIndex datatypeType info
         b.functionTemplates
       errors.forM (logError loc)
       pure <| .empty gctx
@@ -1016,6 +1016,180 @@ partial def inferType (tctx : TypingContext) (e : Expr) : ElabM TypeExpr := do
            pure default
     return resultType! tctx tp (a.val.size - fnArgCount)
   | .app _ f a => panic! "Invalid app in result of Expr.hnf"
+
+/-! ## Field projection -/
+
+/-- Why a field projection `e.f` could not be resolved. -/
+inductive FieldProjectionError where
+  /-- The type of `e` could not be determined. -/
+  | unknownType
+  /-- The type of `e` is a type variable. -/
+  | typeVariable (tp : TypeExpr)
+  /-- The type of `e` is not a datatype. -/
+  | notDatatype (tp : TypeExpr)
+  /-- The datatype does not declare a `fieldProjection` template. -/
+  | notDeclared (tp : TypeExpr)
+  /-- The datatype has no field with this name. -/
+  | unknownField (tp : TypeExpr)
+deriving Repr
+
+namespace FieldProjectionError
+
+/--
+The error message for projecting `field` from an expression written as
+`exprText` in context `tctx`.
+-/
+def format (err : FieldProjectionError) (tctx : TypingContext) (exprText field : String) :
+    StrataFormat :=
+  let tp (t : TypeExpr) := withBindings tctx.bindings (mformat t)
+  match err with
+  | .unknownType =>
+    mf!"cannot determine the type of {exprText}; apply the accessor for {field} directly"
+  | .typeVariable t =>
+    mf!"{exprText} has type {tp t}, a type variable, so its fields are not known"
+  | .notDatatype t => mf!"{exprText} has type {tp t}, which has no fields"
+  | .notDeclared t => mf!"this dialect does not declare field projection for {tp t}"
+  | .unknownField t => mf!"{tp t} has no field {field}"
+
+end FieldProjectionError
+
+namespace FieldProjection
+
+/-- Replace each type variable `.tvar n` with `f n`, or leave it if `f n = none`. -/
+private partial def substTVars (f : String → Option TypeExpr) : TypeExpr → TypeExpr
+  | .ident ann i args => .ident ann i (args.map (substTVars f))
+  | .fvar ann i args => .fvar ann i (args.map (substTVars f))
+  | .arrow ann a r => .arrow ann (substTVars f a) (substTVars f r)
+  | .bvar ann i => .bvar ann i
+  | .tvar ann n => (f n).getD (.tvar ann n)
+
+private def isPlaceholder : TypeExpr → Bool
+  | .tvar _ "" => true
+  | _ => false
+
+private partial def hasTVar : TypeExpr → Bool
+  | .ident _ _ args | .fvar _ _ args => args.any hasTVar
+  | .arrow _ a r => hasTVar a || hasTVar r
+  | .bvar .. => false
+  | .tvar .. => true
+
+/--
+Extends `σ` so that `pat` instantiated by `σ` matches `actual`. `var? t`
+returns the substitution key if `t` is a pattern variable. Existing bindings
+are kept, and placeholders in `actual` bind nothing.
+-/
+private partial def matchType {κ} [BEq κ] [Hashable κ]
+    (tctx : TypingContext) (var? : TypeExpr → Option κ)
+    (pat actual : TypeExpr) (σ : Std.HashMap κ TypeExpr) : Std.HashMap κ TypeExpr :=
+  if isPlaceholder actual then σ else
+  match var? pat with
+  | some k => σ.insertIfNew k actual
+  | none =>
+    let matchArgs (ps as : Array TypeExpr) :=
+      if ps.size = as.size then
+        (ps.zip as).foldl (init := σ) fun σ (p, a) => matchType tctx var? p a σ
+      else σ
+    match headExpandTypeAlias tctx.globalContext pat, tctx.hnf actual with
+    | .ident _ i ps, .ident _ j as => if i == j then matchArgs ps as else σ
+    | .fvar _ i ps, .fvar _ j as => if i == j then matchArgs ps as else σ
+    | .arrow _ pa pr, .arrow _ aa ar =>
+      matchType tctx var? pr ar (matchType tctx var? pa aa σ)
+    | _, _ => σ
+
+/--
+Computes the type of `e` in `tctx` without relying on the types recorded
+during elaboration, so it also works when type checking is off. Type
+parameters of global and dialect functions are instantiated by matching the
+types of the arguments.
+-/
+partial def synthType (dialects : DialectMap) (tctx : TypingContext) (e : Expr) :
+    Option TypeExpr :=
+  let ⟨f, ⟨args, _⟩⟩ := e.hnf
+  let gctx := tctx.globalContext
+  let argType (a : Arg) : Option TypeExpr :=
+    match a with
+    | .expr e => synthType dialects tctx e
+    | _ => none
+  let applyN (tp : TypeExpr) (n : Nat) : Option TypeExpr :=
+    match tctx.applyNArgs tp n with
+    | .ok (_, r) => some r
+    | .error _ => none
+  match f with
+  | .bvar _ idx => do
+    guard (idx < tctx.bindings.size)
+    let b ← tctx.bindings.toArray[tctx.bindings.size - 1 - idx]?
+    let .expr tp := b.kind | none
+    applyN (tp.incIndices (idx + 1)) args.size
+  | .fvar _ idx => do
+    let (_, .expr tp) ← gctx.vars[idx]? | none
+    let rec go (tp : TypeExpr) (i : Nat) (σ : Std.HashMap String TypeExpr) : Option TypeExpr :=
+      if h : i < args.size then
+        match headExpandTypeAlias gctx tp with
+        | .arrow _ a r =>
+          let σ :=
+            if !hasTVar a then σ else
+            match argType args[i] with
+            | some t => matchType tctx (fun | .tvar _ n => some n | _ => none) a t σ
+            | none => σ
+          go r (i + 1) σ
+        | _ => none
+      else
+        some <| substTVars (fun n => some (σ.getD n (.placeholder default))) tp
+    go tp 0 {}
+  | .fn _ ident => do
+    let d ← dialects[ident.dialect]?
+    let decl ← d.functions[ident.name]?
+    let argDecls := decl.argDecls.toArray
+    let n := argDecls.size
+    if args.size < n then none
+    let mut slots : Std.HashMap Nat TypeExpr := {}
+    for lvl in [0:n] do
+      if let .type t := args[lvl]! then
+        if !isPlaceholder t then
+          slots := slots.insert lvl t
+    for h : lvl in [0:n] do
+      let .type pt := argDecls[lvl].kind | continue
+      let some t := argType args[lvl]! | continue
+      let .ok pat := expandMacros dialects pt fun i => if i < lvl then args[lvl - i - 1]? else none
+        | continue
+      let var? : TypeExpr → Option Nat
+        | .bvar _ j => if j < lvl then some (lvl - j - 1) else none
+        | _ => none
+      slots := matchType tctx var? pat t slots
+    let .ok res := expandMacros dialects decl.result fun i => if i < n then args[n - i - 1]? else none
+      | none
+    let res := Id.run <| res.instTypeM fun ann i =>
+      if i < n then slots.getD (n - i - 1) (.placeholder ann) else .bvar ann (i - n)
+    applyN res (args.size - n)
+  | .app .. => none
+
+end FieldProjection
+
+/--
+Resolves the projection of `field` from `e` in `tctx` to an application of
+the field's accessor, together with the field's type. `ann` is the source
+range of the projection and `fieldAnn` the range of the field name.
+-/
+def resolveFieldProjection (dialects : DialectMap) (tctx : TypingContext) (e : Expr)
+    (field : String) (ann fieldAnn : SourceRange) :
+    Except FieldProjectionError (Expr × TypeExpr) := do
+  let some tp := FieldProjection.synthType dialects tctx e
+    | throw .unknownType
+  let gctx := tctx.globalContext
+  match tctx.hnf tp with
+  | .fvar _ d targs =>
+    let some fields := gctx.fieldsOf? d
+      | throw (.notDeclared tp)
+    let some p := fields[field]?
+      | throw (.unknownField tp)
+    let .type params _ := gctx.kindOf! d
+      | throw (.notDatatype tp)
+    let σ : Std.HashMap String TypeExpr := .ofList (params.zip targs.toList)
+    let fieldType := FieldProjection.substTVars (σ[·]?) p.fieldType
+    return (.app ann (.fvar fieldAnn p.accessor) (.expr e), fieldType)
+  | .tvar _ "" => throw .unknownType
+  | t@(.tvar ..) | t@(.bvar ..) => throw (.typeVariable t)
+  | t => throw (.notDatatype t)
 
 /--
 Given a tree from operations with category `Init.TypeExpr`, build a tree with the type or category

@@ -17,7 +17,7 @@ Most users should import `Strata.DDM.AST` rather than this module directly.
 
 Function templates specify patterns for generating auxiliary functions from datatype
 declarations. Each template has:
-- An iteration scope (perConstructor or perField)
+- An iteration scope (perConstructor, perField or fieldProjection)
 - A name pattern for generating function names
 - Parameter and return type specifications
 -/
@@ -37,6 +37,11 @@ inductive FunctionIterScope where
   | perConstructor
   /-- One function per field (across all constructors) -/
   | perField
+  /--
+  Like `perField`, and the generated functions are the field accessors that
+  `e.f` projection elaborates to.
+  -/
+  | fieldProjection
   deriving BEq, Repr, DecidableEq, Inhabited
 
 /--
@@ -106,7 +111,7 @@ def expandNamePattern (pattern : Array NamePatternPart)
 Validate a name pattern for scope compatibility.
 Returns `none` if valid, or `some errorMessage` if invalid.
 - `perConstructor` scope cannot use `.field` placeholder
-- `perField` scope cannot use `.constructor` placeholder
+- `perField` and `fieldProjection` scopes cannot use `.constructor` placeholder
 -/
 def validateNamePattern (pattern : Array NamePatternPart) (scope : FunctionIterScope)
     : Option String :=
@@ -119,6 +124,11 @@ def validateNamePattern (pattern : Array NamePatternPart) (scope : FunctionIterS
   | .perField =>
     if pattern.any (· == .constructor) then
       some "Placeholder 'constructor' is not available in perField scope"
+    else
+      none
+  | .fieldProjection =>
+    if pattern.any (· == .constructor) then
+      some "Placeholder 'constructor' is not available in fieldProjection scope"
     else
       none
 

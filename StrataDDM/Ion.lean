@@ -899,12 +899,14 @@ instance : CachedToIon FunctionIterScope where
     return match v with
     | .perConstructor => ionSymbol! "perConstructor"
     | .perField => ionSymbol! "perField"
+    | .fieldProjection => ionSymbol! "fieldProjection"
 
 instance : FromIon FunctionIterScope where
   fromIon v := do
     match ← .asSymbolString "FunctionIterScope" v with
     | "perConstructor" => return .perConstructor
     | "perField" => return .perField
+    | "fieldProjection" => return .fieldProjection
     | s => throw s!"Unknown FunctionIterScope: {s}"
 
 end FunctionIterScope

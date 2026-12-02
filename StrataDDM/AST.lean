@@ -1042,12 +1042,21 @@ private def mkValueBindingSpec
 private def parseFunctionTemplates (args : Array MetadataArg)
     : NewBindingM (Array FunctionTemplate) := do
   let mut result := #[]
+  let mut hasFieldProjection := false
   for arg in args do
     match arg with
     | .functionTemplate t =>
       if let some err := validateNamePattern t.namePattern t.scope then
         newBindingErr s!"Function template error: {err}"
+      else if t.scope == .fieldProjection
+          && (t.paramTypes != #[.datatype] || t.returnType != .fieldType) then
+        newBindingErr "Function template error: fieldProjection template must \
+          have parameter types [.datatype] and return type .fieldType"
+      else if t.scope == .fieldProjection && hasFieldProjection then
+        newBindingErr "Function template error: at most one fieldProjection \
+          template is allowed per datatype declaration"
       else
+        hasFieldProjection := hasFieldProjection || t.scope == .fieldProjection
         result := result.push t
     | _ => pure ()
   return result
@@ -1952,17 +1961,32 @@ def extractConstructorInfo (dialects : DialectMap) (arg : Arg)
 
 
 /--
+A field of a datatype that declares a `fieldProjection` template.
+-/
+structure FieldProjection where
+  /-- The generated accessor function. -/
+  accessor : FreeVarIndex
+  /-- The field type, with the datatype's type parameters as `.tvar`. -/
+  fieldType : TypeExpr
+deriving BEq, Repr
+
+/--
 Typing environment created from declarations in an environment.
 -/
 structure GlobalContext where
   nameMap : Std.HashMap Var FreeVarIndex
   vars : Array (Var × GlobalKind)
+  /--
+  Fields of each datatype that declares a `fieldProjection` template, by
+  field name.
+  -/
+  fieldProjections : Std.HashMap FreeVarIndex (Std.HashMap String FieldProjection) := {}
 deriving Repr
 
 namespace GlobalContext
 
 instance : EmptyCollection GlobalContext where
-  emptyCollection := private { nameMap := {}, vars := {}}
+  emptyCollection := private { nameMap := {}, vars := {}, fieldProjections := {} }
 
 --deriving instance BEq for GlobalContext
 
@@ -1977,9 +2001,11 @@ instance instDecidableMem (v : Var) (ctx : GlobalContext) : Decidable (v ∈ ctx
 
 /-- Define a symbol. Caller must prove `v ∉ ctx`. -/
 def define (ctx : GlobalContext) (v : Var) (k : GlobalKind) (_ : v ∉ ctx) : GlobalContext :=
-  let idx := ctx.vars.size
-  { nameMap := ctx.nameMap.insert v idx,
-    vars := ctx.vars.push (v, k) }
+  let { nameMap, vars, fieldProjections } := ctx
+  let idx := vars.size
+  { nameMap := nameMap.insert v idx,
+    vars := vars.push (v, k),
+    fieldProjections }
 
 /-- Define a symbol if not already present. No-op if already defined. -/
 def ensureDefined (ctx : GlobalContext) (v : Var) (k : GlobalKind) : GlobalContext :=
@@ -2014,9 +2040,11 @@ Removes every variable defined after the first `n`, restoring the context as
 it was when it had `n` variables (`define` only ever appends).
 -/
 private def truncate (ctx : GlobalContext) (n : Nat) : GlobalContext :=
-  let { nameMap, vars } := ctx
+  let { nameMap, vars, fieldProjections } := ctx
   let nameMap := vars.foldl (start := n) (init := nameMap) fun m (v, _) => m.erase v
-  { nameMap, vars := vars.shrink n }
+  let fieldProjections :=
+    if fieldProjections.isEmpty then fieldProjections else fieldProjections.filter fun d _ => d < n
+  { nameMap, vars := vars.shrink n, fieldProjections }
 
 /-- Return the index of the variable with the given name. -/
 def findIndex? (ctx : GlobalContext) (v : Var) : Option FreeVarIndex := ctx.nameMap.get? v
@@ -2026,6 +2054,24 @@ def nameOf? (ctx : GlobalContext) (idx : FreeVarIndex) : Option String := ctx.va
 def kindOf! (ctx : GlobalContext) (idx : FreeVarIndex) : GlobalKind :=
   assert! idx < ctx.vars.size
   ctx.vars[idx]!.2
+
+/--
+The fields of datatype `d`, or `none` if `d` does not declare a
+`fieldProjection` template.
+-/
+def fieldsOf? (ctx : GlobalContext) (d : FreeVarIndex) : Option (Std.HashMap String FieldProjection) :=
+  ctx.fieldProjections[d]?
+
+/-- Record that datatype `d` declares a `fieldProjection` template. -/
+private def declareFieldProjections (ctx : GlobalContext) (d : FreeVarIndex) : GlobalContext :=
+  let { nameMap, vars, fieldProjections } := ctx
+  { nameMap, vars, fieldProjections := fieldProjections.insertIfNew d {} }
+
+private def addFieldProjection (ctx : GlobalContext) (d : FreeVarIndex) (field : String)
+    (p : FieldProjection) : GlobalContext :=
+  let { nameMap, vars, fieldProjections } := ctx
+  { nameMap, vars,
+    fieldProjections := fieldProjections.alter d fun m? => some ((m?.getD {}).insert field p) }
 
 private structure TemplateExpandState where
   gctx : GlobalContext
@@ -2103,6 +2149,8 @@ its iteration scope:
 like `..isNone`)
 - **perField**: Generates one function per unique field across all constructors
 (e.g., accessors)
+- **fieldProjection**: Like `perField`, and also records each accessor in
+`GlobalContext.fieldProjections`
 
 **Parameters:**
 - `datatypeName`: Name of the datatype (used in name pattern expansion)
@@ -2128,6 +2176,7 @@ Applied to `Option<T>` with constructors `None` and `Some`, this generates:
 -/
 private def expandSingleTemplate1
     (dialectName datatypeName : String)
+    (datatypeIndex : FreeVarIndex)
     (datatypeType : TypeExpr)
     (constr : ConstructorInfo)
     (template : FunctionTemplate)
@@ -2137,13 +2186,19 @@ private def expandSingleTemplate1
     let funcName := expandNamePattern template.namePattern datatypeName (some constr.name)
     TemplateExpandM.buildAndDefine template datatypeType none dialectName
       funcName s!"Duplicate function name: {funcName}"
-  | .perField =>
+  | .perField | .fieldProjection =>
     for (fieldName, fieldTp) in constr.fields do
       let funcName := expandNamePattern
         template.namePattern datatypeName none (some fieldName)
-      TemplateExpandM.buildAndDefine template datatypeType (some fieldTp) dialectName
-        funcName s!"Duplicate field name '{fieldName}' across \
-           constructors in datatype '{datatypeName}'"
+      let defined ← TemplateExpandM.runChecked <|
+        TemplateExpandM.buildAndDefine template datatypeType (some fieldTp) dialectName
+          funcName s!"Duplicate field name '{fieldName}' across \
+             constructors in datatype '{datatypeName}'"
+      if defined && template.scope == .fieldProjection then
+        modify fun s =>
+          let accessor := s.gctx.vars.size - 1
+          { s with gctx := s.gctx.addFieldProjection datatypeIndex fieldName
+                     { accessor, fieldType := fieldTp } }
 
 /--
 Register constructor signatures and expand function templates for a
@@ -2157,6 +2212,7 @@ def expandFunctionTemplates
     (dialectName : String)
     (src : SourceRange)
     (datatypeName : String)
+    (datatypeIndex : FreeVarIndex)
     (datatypeType : TypeExpr)
     (constructorInfo : Array ConstructorInfo)
     (templates : Array FunctionTemplate)
@@ -2174,13 +2230,15 @@ def expandFunctionTemplates
       if not success then
         failures := failures.insert constr.name
 
+    if templates.any (·.scope == .fieldProjection) then
+      modify fun s => { s with gctx := s.gctx.declareFieldProjections datatypeIndex }
     -- Pass 2: Expand all templates for all constructors.
     for template in templates do
       for constr in constructorInfo do
         -- Skip constructors that failed to be added.
         if constr.name ∈ failures then
           continue
-        expandSingleTemplate1 dialectName datatypeName datatypeType constr template
+        expandSingleTemplate1 dialectName datatypeName datatypeIndex datatypeType constr template
   ) initState
   (finalState.gctx, finalState.errors)
 
@@ -2244,7 +2302,7 @@ private def addDatatypeBindings
   -- Errors from template expansion are reported during elaboration
   -- (evalBindingSpec); here we just take the updated context.
   let (gctx, _) := expandFunctionTemplates dialectName src
-    datatypeName datatypeType constructorInfo
+    datatypeName datatypeIndex datatypeType constructorInfo
     b.functionTemplates gctx
   return gctx
 
