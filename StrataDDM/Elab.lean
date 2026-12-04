@@ -39,69 +39,61 @@ inductive Header where
 | program (loc : SourceRange) (name : DialectName)
 deriving Inhabited
 
+private def unicodeQuantifiers : List Char := ['∀', '∃', 'ε']
+
 private inductive QuantifierSepState where
 | outside
 | inBinder
 | sawColon
 
 /--
-Canonicalize dotted binder separators to `::` before DDM parsing.
-Handles Unicode quantifiers (`∀`, `∃`, `ε`): `Q x . P` → `Q x :: P`.
-Both `x . P` and `x :: P` forms remain accepted.
+One step of the separator canonicalization `Q x . P` → `Q x :: P` for the quantifier characters
+`quantifiers`: whether `ch` is a `.` to read as `::`, and the state after `ch`. Both `x . P` and
+`x :: P` forms remain accepted.
 -/
-private def normalizeUnicodeQuantifierSeparators (src : String) : String :=
-  (src.foldl
-    (init := ("", QuantifierSepState.outside))
-    (fun (st : String × QuantifierSepState) (ch : Char) =>
-      let (acc, qstate) := st
-      match qstate with
-      | .outside =>
-        if ch == '∀' || ch == '∃' || ch == 'ε' then (acc.push ch, .inBinder)
-        else (acc.push ch, .outside)
-      | .inBinder =>
-        if ch == '.' then (acc ++ "::", .outside)
-        else if ch == ':' then (acc.push ch, .sawColon)
-        else (acc.push ch, .inBinder)
-      | .sawColon =>
-        if ch == ':' then (acc.push ch, .outside)
-        else (acc.push ch, .inBinder))).fst
+private def quantifierSepStep (quantifiers : List Char) :
+    QuantifierSepState → Char → Bool × QuantifierSepState
+  | .outside, ch => (false, if quantifiers.contains ch then .inBinder else .outside)
+  | .inBinder, '.' => (true, .outside)
+  | .inBinder, ':' => (false, .sawColon)
+  | .inBinder, _ => (false, .inBinder)
+  | .sawColon, ':' => (false, .outside)
+  | .sawColon, _ => (false, .inBinder)
 
-private def normalizeInputContext (inputContext : InputContext) : InputContext :=
-  let inputString := normalizeUnicodeQuantifierSeparators inputContext.inputString
-  Parser.stringInputContext (System.FilePath.mk inputContext.fileName) inputString
-
-private def normalizedQuantifierSepStep (state : QuantifierSepState) (ch : Char) : Nat × QuantifierSepState :=
-  match state with
-  | .outside =>
-    if ch == '∀' || ch == '∃' || ch == 'ε' then (ch.utf8Size, .inBinder)
-    else (ch.utf8Size, .outside)
-  | .inBinder =>
-    if ch == '.' then ("::".utf8ByteSize, .outside)
-    else if ch == ':' then (ch.utf8Size, .sawColon)
-    else (ch.utf8Size, .inBinder)
-  | .sawColon =>
-    if ch == ':' then (ch.utf8Size, .outside)
-    else (ch.utf8Size, .inBinder)
+private def canonicalizeQuantifierSeps (quantifiers : List Char) (src : String) : String :=
+  (src.foldl (init := ("", QuantifierSepState.outside)) fun (acc, state) ch =>
+    let (sep, state) := quantifierSepStep quantifiers state ch
+    (if sep then acc ++ "::" else acc.push ch, state)).fst
 
 /--
-Translate a byte position in the original input to the corresponding byte
-position in the normalized input after quantifier-separator canonicalization.
-
-This matters for interior positions as well as `endPos`, because replacing `.`
-with `::` inside binders lengthens the input by one byte at each rewrite site.
+The quantifier characters of `src` that occur in a token of `tokens`, as `∃` in `∃!`. Elsewhere
+such a character is not a quantifier, as in a quoted name, a literal or a comment, and
+canonicalizing after it would change a valid input into a different one. `src` is checked first,
+since most inputs, such as solver responses, have no quantifier character.
 -/
-private def normalizePos (src : String) (targetPos : String.Pos.Raw) : String.Pos.Raw := Id.run do
-  let mut origPos : String.Pos.Raw := 0
-  let mut normPos : String.Pos.Raw := 0
-  let mut state := QuantifierSepState.outside
-  while targetPos > origPos && origPos < src.rawEndPos do
-    let ch := origPos.get src
-    let origNext := origPos.next src
-    let (normWidth, nextState) := normalizedQuantifierSepStep state ch
-    origPos := origNext
-    normPos := ⟨normPos.byteIdx + normWidth⟩
-    state := nextState
-  return normPos
+private def parsedQuantifiers (tokens : Lean.Parser.TokenTable) (src : String) : List Char :=
+  match unicodeQuantifiers.filter (src.contains ·) with
+  | [] => []
+  | inSrc =>
+    let tokens := tokens.values
+    inSrc.filter fun q => tokens.any (·.contains q)
+
+/--
+`input` and `stopPos` as the parser of `s` reads the text from `startPos` to `stopPos`: there,
+starting outside a binder, with the `.` after each quantifier of `parsedQuantifiers` for the
+token table of `s` canonicalized to `::`. The text around it, such as a header already read, stays
+as written, so positions up to the first rewrite are the same in both.
+-/
+private def quantifierSepInput (s : DeclState) (input : InputContext)
+    (startPos stopPos : String.Pos.Raw) : InputContext × String.Pos.Raw :=
+  let src := input.inputString
+  match parsedQuantifiers s.tokenTable src with
+  | [] => (input, stopPos)
+  | qs =>
+    let body := canonicalizeQuantifierSeps qs (String.Pos.Raw.extract src startPos stopPos)
+    let text := String.Pos.Raw.extract src 0 startPos ++ body ++
+      String.Pos.Raw.extract src stopPos src.rawEndPos
+    (Parser.stringInputContext (System.FilePath.mk input.fileName) text, startPos + body)
 
 /- Elaborate a Strata program -/
 partial def elabHeader
@@ -164,19 +156,25 @@ private partial def runCommand (leanEnv : Lean.Environment) (commands : Array Op
     logError loc e
     runCommand leanEnv commands stopPos
 
-def elabProgramRest
+/--
+Elaborates the commands of a program in `dialect` from `startPos`. With `quantifierSeps`, it
+also reads `Q x . P` as `Q x :: P` for each quantifier `Q` in a token of its parser.
+-/
+private def elabProgramCommands
     (loader : LoadedDialects)
     (leanEnv : Lean.Environment)
     (inputContext : InputContext)
     (dialect : DialectName)
     (known : dialect ∈ loader.dialects)
-    (startPos : String.Pos.Raw)
-    (stopPos : String.Pos.Raw := inputContext.endPos)
+    (startPos stopPos : String.Pos.Raw)
+    (quantifierSeps : Bool)
     : Except (Array Message) Program := do
   let d := loader.dialects[dialect]
-  let s := DeclState.initDeclState
+  let s := DeclState.initDeclState.openLoadedDialect! loader d
+  let (inputContext, stopPos) :=
+    if quantifierSeps then quantifierSepInput s inputContext startPos stopPos
+    else (inputContext, stopPos)
   let s := { s with pos := startPos }
-  let s := s.openLoadedDialect! loader d
   let ctx : DeclContext := { inputContext, stopPos, loader := loader, missingImport := false,
                              typecheck := d.typecheck }
   let (cmds, s) := runCommand leanEnv #[] stopPos ctx s
@@ -186,6 +184,17 @@ def elabProgramRest
   else
     .error s.errors
 
+def elabProgramRest
+    (loader : LoadedDialects)
+    (leanEnv : Lean.Environment)
+    (inputContext : InputContext)
+    (dialect : DialectName)
+    (known : dialect ∈ loader.dialects)
+    (startPos : String.Pos.Raw)
+    (stopPos : String.Pos.Raw := inputContext.endPos)
+    : Except (Array Message) Program :=
+  elabProgramCommands loader leanEnv inputContext dialect known startPos stopPos false
+
 /- Elaborate a Strata program -/
 def elabProgram
     (loader : LoadedDialects)
@@ -193,10 +202,6 @@ def elabProgram
     (inputContext : InputContext)
     (startPos : String.Pos.Raw := 0)
     (stopPos : String.Pos.Raw := inputContext.endPos) : Except (Array Message) Program :=
-  let originalInputContext := inputContext
-  let inputContext := normalizeInputContext inputContext
-  let startPos := normalizePos originalInputContext.inputString startPos
-  let stopPos := normalizePos originalInputContext.inputString stopPos
   assert! "Init" ∈ loader.dialects
   let (header, errors, startPos) := elabHeader leanEnv inputContext startPos stopPos
   if errors.size > 0 then
@@ -207,7 +212,8 @@ def elabProgram
       .error #[Lean.mkStringMessage inputContext loc.start "Expected program name"]
     | .program loc dialect => do
       if p : dialect ∈ loader.dialects then
-        elabProgramRest loader leanEnv inputContext dialect p startPos stopPos
+        elabProgramCommands loader leanEnv inputContext dialect p startPos stopPos
+          (quantifierSeps := true)
       else
         .error #[Lean.mkStringMessage inputContext loc.start s!"Unknown dialect {dialect}."]
 
@@ -510,13 +516,11 @@ def elabDialect
 
 def parseStrataProgramFromDialect (dialects : LoadedDialects) (dialect : DialectName) (input : InputContext) : IO Program := do
   let leanEnv ← Lean.mkEmptyEnvironment 0
-  let originalInput := input
-  let input := normalizeInputContext input
 
   let isTrue mem := (inferInstance : Decidable (dialect ∈ dialects.dialects))
     | throw <| IO.userError s!"Internal {dialect} missing from loaded dialects."
 
-  match elabProgramRest dialects leanEnv input dialect mem 0 (normalizePos originalInput.inputString input.endPos) with
+  match elabProgramCommands dialects leanEnv input dialect mem 0 input.endPos (quantifierSeps := true) with
   | .ok program =>
     pure program
   | .error errors =>
@@ -540,16 +544,13 @@ def parseCategoryFromDialect
     (stopPos : String.Pos.Raw := input.endPos)
     : IO Operation := do
   let leanEnv ← Lean.mkEmptyEnvironment 0
-  let originalInput := input
-  let input := normalizeInputContext input
-  let startPos := normalizePos originalInput.inputString startPos
-  let stopPos := normalizePos originalInput.inputString stopPos
-  -- Open dialects using the same pattern as elabProgramRest: start from
+  -- Open dialects using the same pattern as elabProgramCommands: start from
   -- initDeclState (which has Init open) and open each dialect via
   -- ensureLoaded! to avoid panics from HashMap iteration order.
   let s := DeclState.initDeclState
   let s := dialects.dialects.toList.foldl (init := s) fun s d =>
     DeclState.ensureLoaded! s dialects d.name
+  let (input, stopPos) := quantifierSepInput s input startPos stopPos
   -- Run the category-level parser
   let ps := Parser.runCatParser s.tokenTable s.parserMap leanEnv input startPos stopPos cat
     (stringLiteralDecoder := dialects.stringLiteralDecoder)
