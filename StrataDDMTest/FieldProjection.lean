@@ -97,11 +97,13 @@ datatype Req { mkReq(a : Inner, keyId : string) };
 datatype Box (T : Type) { mkBox(v : T) };
 datatype Opt { Nothing(), Just(val : int) };
 datatype Enum { A(), B() };
+datatype Two (A : Type, B : Type) { mkTwo(fst : A, snd : B) };
 plain_datatype Plain { mkPlain(p : int) };
 const r : Req;
 const bx : Box Req;
 const bbx : Box (Box Inner);
 const s : string;
+const tw : Two int string;
 const pl : Plain;
 function mk(x : int) : Req;
 #end
@@ -113,7 +115,7 @@ and each entry names its accessor.
 -/
 
 -- Every `fieldProjection` datatype has an entry; `Plain` does not.
-/-- info: [("Box", ["v"]), ("Enum", []), ("Inner", ["b"]), ("Opt", ["val"]), ("Req", ["a", "keyId"])] -/
+/-- info: [("Box", ["v"]), ("Enum", []), ("Inner", ["b"]), ("Opt", ["val"]), ("Req", ["a", "keyId"]), ("Two", ["fst", "snd"])] -/
 #guard_msgs in
 #eval
   let gctx := fieldProjPgm.globalContext
@@ -183,6 +185,13 @@ private def project (e : Expr) (fields : List String)
 
 /-- info: Inner..b(Box..v(Box..v(bbx))) : int -/
 #guard_msgs in #eval project (global "bbx") ["v", "v", "b"]
+
+-- Each type parameter gets its own argument.
+/-- info: Two..fst(tw) : int -/
+#guard_msgs in #eval project (global "tw") ["fst"]
+
+/-- info: Two..snd(tw) : string -/
+#guard_msgs in #eval project (global "tw") ["snd"]
 
 -- A written accessor application: `Box..v`'s type parameter is matched
 -- against the argument's type.

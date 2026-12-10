@@ -972,6 +972,49 @@ def resultType! (tctx : TypingContext) (e : TypeExpr) (n : Nat) : TypeExpr :=
   | .ok (_, r) => r
   | .error (n, _) => panic! s!"{n.size} unexpected arguments to function."
 
+/-! ## Type variables of polymorphic functions -/
+
+/-- Replace each type variable `.tvar n` with `f n`, or leave it if `f n = none`. -/
+private partial def substTVars (f : String → Option TypeExpr) : TypeExpr → TypeExpr
+  | .ident ann i args => .ident ann i (args.map (substTVars f))
+  | .fvar ann i args => .fvar ann i (args.map (substTVars f))
+  | .arrow ann a r => .arrow ann (substTVars f a) (substTVars f r)
+  | .bvar ann i => .bvar ann i
+  | .tvar ann n => (f n).getD (.tvar ann n)
+
+private def isPlaceholder : TypeExpr → Bool
+  | .tvar _ "" => true
+  | _ => false
+
+private partial def hasTVar : TypeExpr → Bool
+  | .ident _ _ args | .fvar _ _ args => args.any hasTVar
+  | .arrow _ a r => hasTVar a || hasTVar r
+  | .bvar .. => false
+  | .tvar .. => true
+
+/--
+Extends `σ` so that `pat` instantiated by `σ` matches `actual`. `var? t`
+returns the substitution key if `t` is a pattern variable. Existing bindings
+are kept, and placeholders in `actual` bind nothing.
+-/
+private partial def matchType {κ} [BEq κ] [Hashable κ]
+    (tctx : TypingContext) (var? : TypeExpr → Option κ)
+    (pat actual : TypeExpr) (σ : Std.HashMap κ TypeExpr) : Std.HashMap κ TypeExpr :=
+  if isPlaceholder actual then σ else
+  match var? pat with
+  | some k => σ.insertIfNew k actual
+  | none =>
+    let matchArgs (ps as : Array TypeExpr) :=
+      if ps.size = as.size then
+        (ps.zip as).foldl (init := σ) fun σ (p, a) => matchType tctx var? p a σ
+      else σ
+    match headExpandTypeAlias tctx.globalContext pat, tctx.hnf actual with
+    | .ident _ i ps, .ident _ j as => if i == j then matchArgs ps as else σ
+    | .fvar _ i ps, .fvar _ j as => if i == j then matchArgs ps as else σ
+    | .arrow _ pa pr, .arrow _ aa ar =>
+      matchType tctx var? pr ar (matchType tctx var? pa aa σ)
+    | _, _ => σ
+
 /--
 Returns the type of `e` in typing context `tctx`.
 -/
@@ -992,7 +1035,22 @@ partial def inferType (tctx : TypingContext) (e : Expr) : ElabM TypeExpr := do
   | .fvar _ idx =>
     match tctx.globalContext.kindOf! idx with
     | .expr tp =>
-      return resultType! tctx tp a.val.size
+      match tctx.applyNArgs tp a.val.size with
+      | .error (n, _) => return panic! s!"{n.size} unexpected arguments to function."
+      | .ok (params, res) =>
+        -- The result type of a polymorphic function (a declared function, or
+        -- the constructor or field of a parametric datatype) mentions its type
+        -- variables. They stand for what the types of the arguments give.
+        if !hasTVar res then return res
+        let var? : TypeExpr → Option String
+          | .tvar _ n => if n.isEmpty then none else some n
+          | _ => none
+        let mut σ : Std.HashMap String TypeExpr := {}
+        for (param, arg) in params.toArray.zip a.val do
+          if hasTVar param then
+            if let .expr argExpr := arg then
+              σ := matchType tctx var? param (← inferType tctx argExpr) σ
+        return substTVars (σ[·]?) res
     | .type _ _ => panic! "Expected expression instead of type."
   | .fn _ ident => do
     let dm := (← read).dialects
@@ -1054,47 +1112,6 @@ def format (err : FieldProjectionError) (tctx : TypingContext) (exprText field :
 end FieldProjectionError
 
 namespace FieldProjection
-
-/-- Replace each type variable `.tvar n` with `f n`, or leave it if `f n = none`. -/
-private partial def substTVars (f : String → Option TypeExpr) : TypeExpr → TypeExpr
-  | .ident ann i args => .ident ann i (args.map (substTVars f))
-  | .fvar ann i args => .fvar ann i (args.map (substTVars f))
-  | .arrow ann a r => .arrow ann (substTVars f a) (substTVars f r)
-  | .bvar ann i => .bvar ann i
-  | .tvar ann n => (f n).getD (.tvar ann n)
-
-private def isPlaceholder : TypeExpr → Bool
-  | .tvar _ "" => true
-  | _ => false
-
-private partial def hasTVar : TypeExpr → Bool
-  | .ident _ _ args | .fvar _ _ args => args.any hasTVar
-  | .arrow _ a r => hasTVar a || hasTVar r
-  | .bvar .. => false
-  | .tvar .. => true
-
-/--
-Extends `σ` so that `pat` instantiated by `σ` matches `actual`. `var? t`
-returns the substitution key if `t` is a pattern variable. Existing bindings
-are kept, and placeholders in `actual` bind nothing.
--/
-private partial def matchType {κ} [BEq κ] [Hashable κ]
-    (tctx : TypingContext) (var? : TypeExpr → Option κ)
-    (pat actual : TypeExpr) (σ : Std.HashMap κ TypeExpr) : Std.HashMap κ TypeExpr :=
-  if isPlaceholder actual then σ else
-  match var? pat with
-  | some k => σ.insertIfNew k actual
-  | none =>
-    let matchArgs (ps as : Array TypeExpr) :=
-      if ps.size = as.size then
-        (ps.zip as).foldl (init := σ) fun σ (p, a) => matchType tctx var? p a σ
-      else σ
-    match headExpandTypeAlias tctx.globalContext pat, tctx.hnf actual with
-    | .ident _ i ps, .ident _ j as => if i == j then matchArgs ps as else σ
-    | .fvar _ i ps, .fvar _ j as => if i == j then matchArgs ps as else σ
-    | .arrow _ pa pr, .arrow _ aa ar =>
-      matchType tctx var? pr ar (matchType tctx var? pa aa σ)
-    | _, _ => σ
 
 /--
 Computes the type of `e` in `tctx` without relying on the types recorded
@@ -1184,8 +1201,9 @@ def resolveFieldProjection (dialects : DialectMap) (tctx : TypingContext) (e : E
       | throw (.unknownField tp)
     let .type params _ := gctx.kindOf! d
       | throw (.notDatatype tp)
-    let σ : Std.HashMap String TypeExpr := .ofList (params.zip targs.toList)
-    let fieldType := FieldProjection.substTVars (σ[·]?) p.fieldType
+    -- a type application has its arguments last parameter first
+    let σ : Std.HashMap String TypeExpr := .ofList (params.zip targs.toList.reverse)
+    let fieldType := substTVars (σ[·]?) p.fieldType
     return (.app ann (.fvar fieldAnn p.accessor) (.expr e), fieldType)
   | .tvar _ "" => throw .unknownType
   | t@(.tvar ..) | t@(.bvar ..) => throw (.typeVariable t)

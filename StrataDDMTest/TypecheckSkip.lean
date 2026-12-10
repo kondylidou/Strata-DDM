@@ -15,9 +15,9 @@ When a dialect sets `dialect_option typecheck off;`, elaboration skips
 parameter slots are filled with anonymous type placeholders (`.tvar _ ""`).
 
 This allows programs to elaborate even when the type checker cannot infer
-all type arguments — e.g., when a template-generated accessor with tvar
-return type is composed with a polymorphic function that needs concrete
-type arguments for unification.
+all type arguments — e.g., when the type of a constructor without arguments
+flows into a polymorphic function that needs concrete type arguments for
+unification.
 -/
 
 ---------------------------------------------------------------------
@@ -127,12 +127,12 @@ dialect_option typecheck off;
 #end
 
 ---------------------------------------------------------------------
--- Test 1: Accessor result feeds into polymorphic fn.
+-- Test 1: A type that the arguments do not determine.
 --
--- `Maybe..val(m)` returns `tvar "a"` (unresolved) because the
--- accessor template stores its type with tvars. When this flows into
--- `lst_select`, the type checker cannot infer the implicit `A : Type`
--- parameter via unification, producing an error.
+-- `Nothing()` is a `Maybe a` for an `a` that nothing fixes bottom up,
+-- so `Maybe..val(Nothing())` has an unresolved type. When this flows
+-- into `lst_select`, the type checker cannot infer the implicit
+-- `A : Type` parameter via unification, producing an error.
 --
 -- With typecheck off, no unification is attempted — the implicit type
 -- param is filled with a skip placeholder and elaboration succeeds.
@@ -150,11 +150,9 @@ program TestTCOn;
 
 datatype Maybe (a : Type) { Nothing(), Just(val: a) };
 
-const m: Maybe (Lst Inte);
-
 procedure Test () returns ()
 {
-  assert [t1]: Lst.sel(Maybe..val(m), 0) == 0;
+  assert [t1]: Lst.sel(Maybe..val(Nothing()), 0) == 0;
 };
 #end
 
@@ -163,6 +161,21 @@ procedure Test () returns ()
 def typecheckOffSucceeds :=
 #strata
 program TestTCOff;
+
+datatype Maybe (a : Type) { Nothing(), Just(val: a) };
+
+procedure Test () returns ()
+{
+  assert [t1]: Lst.sel(Maybe..val(Nothing()), 0) == 0;
+};
+#end
+
+-- When the argument determines the type, the accessor's result type is
+-- known and the program elaborates with typecheck on.
+#guard_msgs in
+def typecheckOnAccessor :=
+#strata
+program TestTCOn;
 
 datatype Maybe (a : Type) { Nothing(), Just(val: a) };
 
