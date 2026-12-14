@@ -28,6 +28,7 @@ something usable:
   `ofAst`/`toAst` conversions to and from the generic AST (`OfAstM.lean`).
   Options in `GenOptions.lean` add more per category `T`:
   `StrataDDM.gen.eraseAnn` adds `T.mapAnn` and `T.erase`.
+  `StrataDDM.gen.accessors` adds `T.ann`, `T.x` and `T.x?`.
   `#load_dialect "<path>"` loads a dialect from a `.dialect.st` file at compile
   time. These are the macros test files and downstream packages use.
 
