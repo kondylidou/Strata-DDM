@@ -402,6 +402,21 @@ type_fn e.f(a : Type);
 var w : e.f c.d;
 #end).program
 
+-- A name with one dot that is also the qualified name of a dialect's type: the program's
+-- binding takes precedence, and the dialect's type is still reached with the two parts
+-- quoted apart.
+/--
+info: program KeywordTypes;
+type_fn KeywordTypes.ret;var y : KeywordTypes.ret;var v : |ret|;
+-/
+#guard_msgs in
+#eval roundTrip (#strata
+program KeywordTypes;
+type_fn KeywordTypes.ret;
+var y : KeywordTypes.ret;
+var v : |KeywordTypes|.|ret|;
+#end).program
+
 -- With no type bound under it, the name is still the qualified one.
 /--
 error: Undeclared type or category a.b.
@@ -411,6 +426,21 @@ example := #strata
 program KeywordTypes;
 var x : a.b;
 #end
+
+-- In a dialect definition too, a type name with one dot denotes the argument declared under it.
+#dialect
+dialect DottedArg;
+op f (|a.b| : Type, x : a.b) : Command => "f " x ";";
+#end
+
+/--
+info: dialect DottedArg;
+op f (a.b : Type, x : a.b) : Command => "f " x:0 ";";
+-/
+#guard_msgs in
+#eval (#strata
+program DottedArg;
+#end).program.ppDialect!
 
 -- A dialect definition is read with StrataDDL's tokens, not with those of the dialects it
 -- defines, so the option does not quote the names in it.
