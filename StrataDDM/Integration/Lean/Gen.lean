@@ -1767,6 +1767,101 @@ def checkCategoryNamesAvailable
       hasConflict := true
   return hasConflict
 
+/-- Whether two argument categories are the same: the same category names,
+source annotations aside. (Two different categories can still map to one Lean
+type, as `Init.Ident` and `Init.Str` both do to `String`.) -/
+partial def sameArgShape (a b : SyntaxCat) : Bool :=
+  a.name == b.name && a.args.size == b.args.size &&
+    (a.args.zip b.args).all fun (x, y) => sameArgShape x y
+
+/-- A category as the dialect writes it, for messages: `Init.Option Init.Num`. -/
+partial def catText (c : SyntaxCat) : String :=
+  c.args.foldl (init := toString c.name) fun s a =>
+    s ++ " " ++ (if a.args.isEmpty then catText a else s!"({catText a})")
+
+/--
+Generates named accessors for a category's constructors, when the option
+`StrataDDM.gen.accessors` is set:
+* `T.ann : T α → α`, the constructor's annotation;
+* `T.x : T α → τ` for an argument `x` that every constructor has;
+* `T.x? : T α → Option τ` for an argument `x` that only some constructors have.
+
+An argument whose category, or whether it is `@[unwrap]`ped, differs between
+constructors gets no accessor, and a name that already exists is skipped (a
+constructor or an earlier declaration takes it);
+`set_option trace.StrataDDM.generator true` says which and why.
+The accessors are `@[expose]`d, so importing modules can unfold them.
+Categories with builtin constructors (`Init.Expr`, `Init.Type`, `Init.TypeP`)
+get none.
+-/
+def generateAccessors (cat : QualifiedIdent) (ctors : Array DefaultCtor)
+    : GenM Unit := do
+  if cat == q`Init.TypeP || ctors.isEmpty || ctors.any (·.strataName.isNone) then
+    let why :=
+      if cat == q`Init.TypeP || !ctors.isEmpty then "it has builtin constructors" else "it has no constructors"
+    trace[StrataDDM.generator] "no accessors for {cat}: {why}"
+    return
+  let annType := localIdent "α"
+  let catTerm ← getCategoryTerm cat annType
+  let catName ← getCategoryScopedName cat
+  -- Whether `catName.n` is free; if not, traces that its accessor is skipped. A public and a private declaration
+  -- cannot share a name, so both are checked.
+  let available (n : Name) : GenM Bool := do
+    let env ← getEnv
+    let full := (← getCurrNamespace) ++ catName ++ n
+    if env.contains full || env.contains (Lean.mkPrivateName env full) then
+      trace[StrataDDM.generator] "no accessor {catName ++ n}: the name is already taken"
+      return false
+    return true
+  let pattern (op : DefaultCtor) (pick : Option Nat) : GenM Term := do
+    let ctor ← getCategoryOpIdent cat op.leanName
+    let args : Array Term ← (List.range (op.argDecls.size + 1)).toArray.mapM fun i =>
+      if pick == some i then `(v) else `(_)
+    return Lean.Syntax.mkApp ctor args
+  -- `T.ann`
+  if ← available `ann then
+    let alts ← ctors.mapM fun op => do
+      `(Lean.Parser.Term.matchAltExpr| | $(← pattern op (some 0)) => v)
+    let ident ← mkScopedIdent (catName ++ `ann)
+    runCmd <| elabCommands #[← `(@[expose] def $ident {$annType : Type} : $catTerm → $annType $alts:matchAlt*)]
+  -- One accessor per argument name, in first-seen order.
+  let mut names : Array String := #[]
+  for op in ctors do
+    for a in op.argDecls do
+      if a.name ∉ names then names := names.push a.name
+  for x in names do
+    let uses := ctors.filterMap fun op =>
+      (op.argDecls.findIdx? (·.name == x)).bind fun i =>
+        op.argDecls[i]?.map fun a => (op, i, a)
+    let some (_, _, a0) := uses[0]? | continue
+    let consistent := uses.all fun (_, _, a) =>
+      sameArgShape a.cat a0.cat && a.addAnn == a0.addAnn
+    if !consistent then
+      let types := uses.map fun (op, _, a) =>
+        m!"{op.leanName} : {catText a.cat}{if a.addAnn then "" else " (unwrapped)"}"
+      let what :=
+        if uses.all (fun (_, _, a) => sameArgShape a.cat a0.cat) then "whether it is @[unwrap]ped"
+        else "its category"
+      trace[StrataDDM.generator]
+        "no accessor for argument {x} of {catName}: {what} differs between constructors: \
+          {Lean.MessageData.joinSep types.toList ", "}"
+      continue
+    let tau ← genCatTypeTerm annType a0.cat a0.addAnn
+    let total := uses.size == ctors.size
+    let accName : Name := .mkSimple (if total then x else x ++ "?")
+    if !(← available accName) then continue
+    let ident ← mkScopedIdent (catName ++ accName)
+    let mut alts : Array MatchAlt := #[]
+    for (op, i, _) in uses do
+      let pat ← pattern op (some (i + 1))
+      alts := alts.push (← if total then `(Lean.Parser.Term.matchAltExpr| | $pat => v)
+        else `(Lean.Parser.Term.matchAltExpr| | $pat => some v))
+    if total then
+      runCmd <| elabCommands #[← `(@[expose] def $ident {$annType : Type} : $catTerm → $tau $alts:matchAlt*)]
+    else
+      alts := alts.push (← `(Lean.Parser.Term.matchAltExpr| | _ => none))
+      runCmd <| elabCommands #[← `(@[expose] def $ident {$annType : Type} : $catTerm → Option $tau $alts:matchAlt*)]
+
 /--
 Generates all code for a list of categories: inductive types, Inhabited
 instances, toAst and ofAst functions. Processes categories in topologically
@@ -1821,6 +1916,9 @@ def generateCategoryCode
               generateMapAnn mapAnnNames allCtors
           else
             pure mapAnnNames
+        if StrataDDM.gen.accessors.get (← getOptions) then
+          profileitM Lean.Exception s!"Generating accessors {cats}" (← getOptions) do
+            allCtors.forM fun (cat, ctors) => generateAccessors cat ctors
         pure (inhabitedCats, mapAnnNames)
     inhabitedCats := s.1
     mapAnnNames := s.2
