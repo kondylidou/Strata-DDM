@@ -224,6 +224,8 @@ deriving Inhabited, Repr
 
 structure ExprInfo extends ElabInfo where
   expr : Expr
+  /-- The type of `expr`, if elaboration computed it. -/
+  type? : Option TypeExpr := none
 deriving Inhabited, Repr
 
 structure TypeInfo extends ElabInfo where

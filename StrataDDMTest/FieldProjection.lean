@@ -313,8 +313,7 @@ private def reqA : Expr := .app default (global "Req..a") (.expr (global "r"))
 /-! ## Agreement with `inferType`
 
 With `typecheck on`, the projected field type agrees with the type `inferType`
-gives the accessor application once `Box`'s type parameter is substituted, and
-with `synthType` of that application.
+gives the accessor application, and with `synthType` of that application.
 -/
 
 /-- info: Box Inner, Box Inner, Box Inner -/
@@ -331,14 +330,6 @@ with `synthType` of that application.
     inputContext := Lean.Parser.mkInputContext "" "<test>", typecheck := true }
   let (inferred, s) := (inferType tctx acc).run ctx |>.run {}
   if !s.errors.isEmpty then throw <| .userError "inferType failed"
-  let some (_, .expr (.fvar _ _ targs)) := (gctx.findIndex? "bbx").bind (gctx.vars[·]?)
-    | throw <| .userError "bbx is not a datatype constant"
-  let some box := gctx.findIndex? "Box" | throw <| .userError "unknown Box"
-  let .type params _ := gctx.kindOf! box | throw <| .userError "Box is not a type"
-  let σ : Std.HashMap String TypeExpr := .ofList (params.zip targs.toList)
-  let inferred := match inferred with
-    | .tvar _ n => σ.getD n inferred
-    | t => t
   let some synth := FieldProjection.synthType fieldProjPgm.dialects tctx acc
     | throw <| .userError "synthType failed"
   let f t := fmt gctx tctx (mformat t)

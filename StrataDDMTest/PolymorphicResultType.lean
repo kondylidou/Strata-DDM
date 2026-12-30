@@ -142,6 +142,47 @@ datatype Opt (a : Type) { None(), Some(v : a) };
 check <T> (o : Opt T, t : T) :: t == Opt..v(o);
 #end
 
+-- a type variable of the caller gives way to a type from another argument,
+-- in either order
+#guard_msgs in
+def callerVarOrderPgm :=
+#strata
+program TestPolyResult;
+function pick<a>(x : a, y : a) : a;
+check <T> (t : T, s : Sequence int) :: head(pick(t, s)) == 1;
+check <T> (t : T, s : Sequence int) :: head(pick(s, t)) == 1;
+#end
+
+/-! ## Type variables that no argument fixes
+
+`Nil()` is a list of any element type. Its type has a placeholder for the
+element type, not the name `a` from the declaration of `List`, so it fits a
+list at a type variable of the caller, whatever its name. -/
+
+#guard_msgs in
+def unfixedPgm :=
+#strata
+program TestPolyResult;
+datatype List (a : Type) { Nil(), Cons(hd : a, tl : List a) };
+datatype Opt (a : Type) { None(), Some(v : a) };
+function same<a>(x : a) : a;
+check <b> (xs : List b) :: Nil() == xs;
+check <a> (xs : List a) :: xs == Nil();
+check <b> (xs : List (List b)) :: Cons(Nil(), xs) == xs;
+check <b> (xs : List b) :: same(Nil()) == xs;
+check <b> (o : Opt b) :: Opt..v(Some(None())) == o;
+#end
+
+-- a later argument fills the placeholder: the list is a `List (Sequence int)`
+#guard_msgs in
+def filledPgm :=
+#strata
+program TestPolyResult;
+datatype List (a : Type) { Nil(), Cons(hd : a, tl : List a) };
+function first<a>(xs : List (List a)) : a;
+check (s : List (Sequence int)) :: head(first(Cons(Nil(), Cons(s, Nil())))) == 1;
+#end
+
 /-! ## Rejected
 
 With the result type known, a wrong use is reported where it is. -/
@@ -153,4 +194,63 @@ def mismatchPgm :=
 program TestPolyResult;
 datatype Opt (a : Type) { None(), Some(v : a) };
 check (r : Opt (Sequence int)) :: head(Opt..v(r)) == true;
+#end
+
+-- two type variables: each result is at its own
+/-- error: Expression has type bool when int expected. -/
+#guard_msgs in
+def twoVarsSecondPgm :=
+#strata
+program TestPolyResult;
+datatype Pair (a : Type, b : Type) { MkPair(fst : a, snd : b) };
+function second<a, b>(p : Pair a (Sequence b)) : b;
+check (p : Pair bool (Sequence int)) :: second(p) == true;
+#end
+
+/-- error: Expression has type int when bool expected. -/
+#guard_msgs in
+def twoVarsFirstPgm :=
+#strata
+program TestPolyResult;
+datatype Pair (a : Type, b : Type) { MkPair(fst : a, snd : b) };
+check (p : Pair bool (Sequence int)) :: Pair..fst(p) == 1;
+#end
+
+/-! ## Arguments that disagree
+
+Two arguments that give a type variable different types are reported at the
+later one, in either order. -/
+
+/--
+error: Type variable a is Sequence bool for an earlier argument and Sequence int here.
+-/
+#guard_msgs in
+def conflictPgm :=
+#strata
+program TestPolyResult;
+function pick<a>(x : a, y : a) : a;
+check (s : Sequence int, t : Sequence bool) :: head(pick(t, s)) == true;
+#end
+
+/--
+error: Type variable a is Sequence int for an earlier argument and Sequence bool here.
+-/
+#guard_msgs in
+def conflictSwappedPgm :=
+#strata
+program TestPolyResult;
+function pick<a>(x : a, y : a) : a;
+check (s : Sequence int, t : Sequence bool) :: head(pick(s, t)) == true;
+#end
+
+-- a constructor: the head is not an element of the tail
+/--
+error: Type variable a is bool for an earlier argument and int here.
+-/
+#guard_msgs in
+def conflictConstructorPgm :=
+#strata
+program TestPolyResult;
+datatype List (a : Type) { Nil(), Cons(hd : a, tl : List a) };
+check (xs : List int) :: Cons(true, xs) == xs;
 #end

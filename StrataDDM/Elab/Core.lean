@@ -377,7 +377,9 @@ partial def checkExpressionType (tctx : TypingContext) (itype rtype : TypeExpr) 
   let rtype := tctx.hnf rtype
   match itype, rtype with
   -- tvar matches anything (dialect responsible for typechecking)
-  | .tvar _ n1, .tvar _ n2 => return n1 == n2
+  -- A placeholder stands for a type that is not known, so it also matches a
+  -- type variable of another name.
+  | .tvar _ n1, .tvar _ n2 => return n1 == n2 || n1.isEmpty || n2.isEmpty
   | .tvar _ _, _ => return true
   | _, .tvar _ _ => return true
   | .ident _ iq ia, .ident _ rq ra =>
@@ -1038,44 +1040,103 @@ private partial def sameType (tctx : TypingContext) (a b : TypeExpr) : Bool :=
   | .arrow _ a r, .arrow _ b q => sameType tctx a b && sameType tctx r q
   | _, _ => false
 
+/-- `t` with each placeholder replaced by what `u` has in its place. -/
+private partial def fillPlaceholders (tctx : TypingContext) (t u : TypeExpr) : TypeExpr :=
+  let fillArgs (as bs : Array TypeExpr) :=
+    if as.size == bs.size then (as.zip bs).map fun (a, b) => fillPlaceholders tctx a b else as
+  match t, tctx.hnf u with
+  | .tvar _ "", _ => u
+  | .ident ann i as, .ident _ j bs => if i == j then .ident ann i (fillArgs as bs) else t
+  | .fvar ann i as, .fvar _ j bs => if i == j then .fvar ann i (fillArgs as bs) else t
+  | .arrow ann a r, .arrow _ b q =>
+    .arrow ann (fillPlaceholders tctx a b) (fillPlaceholders tctx r q)
+  | _, _ => t
+
+/-- Why `matchType` could not extend a substitution. -/
+private inductive MatchFailure (κ : Type) where
+  /-- The type does not have the shape of the pattern. -/
+  | shape
+  /-- The variable `k` is bound to `bound`, and would also be bound to `actual`. -/
+  | conflict (k : κ) (bound actual : TypeExpr)
+
 /--
 Extends `σ` so that `pat` instantiated by `σ` matches `actual`. `var? t`
 returns the substitution key if `t` is a pattern variable. Type variables,
 including placeholders, in `actual` bind nothing, and other type variables in
-`pat` match anything. With `bindTVars`, a named type variable in `actual` is
-bound like any other type, and only a placeholder binds nothing.
-Returns `none` if `actual` does not have the shape of `pat`, or if a
-variable already bound in `σ` would be bound to a different type.
-Only conflicting concrete instantiations are rejected: if the bound type and
-`actual` agree because one contains a type variable, the first binding is
-kept, as in `unifyTypes`, so the result can depend on argument order.
+`pat` match anything. With `bindTVars`, a named type variable that is the
+whole of `actual` is bound too, until a later argument gives a type, and only
+a placeholder binds nothing.
+Fails with `shape` if `actual` does not have the shape of `pat`, and with
+`conflict` if a variable already bound in `σ` would be bound to a different
+type. If the bound type and `actual` agree, the binding is kept, with its
+placeholders filled from `actual`. They also agree when one has a named type
+variable inside where the other has a type, as in `checkExpressionType`; the
+first binding is kept then too, so the result can depend on argument order.
 -/
 private partial def matchType {κ} [BEq κ] [Hashable κ]
     (tctx : TypingContext) (var? : TypeExpr → Option κ)
     (pat actual : TypeExpr) (σ : Std.HashMap κ TypeExpr) (bindTVars := false) :
-    Option (Std.HashMap κ TypeExpr) :=
+    Except (MatchFailure κ) (Std.HashMap κ TypeExpr) :=
   let skip :=
     match tctx.hnf actual with
     | .tvar _ n => !bindTVars || n.isEmpty
     | _ => false
-  if skip then some σ else
+  if skip then .ok σ else
   match var? pat with
   | some k =>
     match σ[k]? with
-    | some t => if sameType tctx t actual then some σ else none
-    | none => some (σ.insert k actual)
+    | some t =>
+      let isTVar (tp : TypeExpr) := tctx.hnf tp matches .tvar ..
+      if isTVar t && !isTVar actual then .ok (σ.insert k actual)
+      else if sameType tctx t actual then .ok (σ.insert k (fillPlaceholders tctx t actual))
+      else .error (.conflict k t actual)
+    | none => .ok (σ.insert k actual)
   | none =>
     let matchArgs (ps as : Array TypeExpr) :=
       if ps.size = as.size then
         (ps.zip as).foldlM (init := σ) fun σ (p, a) => matchType tctx var? p a σ bindTVars
-      else none
+      else .error .shape
     match headExpandTypeAlias tctx.globalContext pat, tctx.hnf actual with
-    | .ident _ i ps, .ident _ j as => if i == j then matchArgs ps as else none
-    | .fvar _ i ps, .fvar _ j as => if i == j then matchArgs ps as else none
+    | .ident _ i ps, .ident _ j as => if i == j then matchArgs ps as else .error .shape
+    | .fvar _ i ps, .fvar _ j as => if i == j then matchArgs ps as else .error .shape
     | .arrow _ pa pr, .arrow _ aa ar =>
       matchType tctx var? pa aa σ bindTVars >>= (matchType tctx var? pr ar · bindTVars)
-    | .tvar .., _ => some σ
-    | _, _ => none
+    | .tvar .., _ | _, .tvar .. => .ok σ
+    | _, _ => .error .shape
+
+/--
+The types that the arguments of an application give the type variables of a
+polymorphic function (a declared function, or the constructor or field of a
+parametric datatype). `params` are the parameter types and `argTypes` the
+types of the arguments, `none` where a type is not known. A named type
+variable in an argument's type is one of the enclosing declaration; with
+`bindTVars`, an argument that has one as its type binds it.
+Also returns each failure with the index of its argument; that argument
+binds nothing.
+-/
+private def instTVars (tctx : TypingContext) (params : Array TypeExpr)
+    (argTypes : Array (Option TypeExpr)) (bindTVars : Bool) :
+    Std.HashMap String TypeExpr × Array (Nat × MatchFailure String) := Id.run do
+  let var? : TypeExpr → Option String
+    | .tvar _ n => if n.isEmpty then none else some n
+    | _ => none
+  let mut σ : Std.HashMap String TypeExpr := {}
+  let mut failures := #[]
+  for (param, argType) in params.zip argTypes, i in [0:params.size] do
+    let some t := argType | continue
+    if hasTVar param then
+      match matchType tctx var? param t σ bindTVars with
+      | .ok σ' => σ := σ'
+      | .error e => failures := failures.push (i, e)
+  return (σ, failures)
+
+/--
+The result type `res` of a polymorphic function at the instantiation `σ`. A
+type variable that no argument fixes becomes a placeholder: its name belongs
+to the declaration of the function, not to the place of the application.
+-/
+private def instResult (σ : Std.HashMap String TypeExpr) (res : TypeExpr) : TypeExpr :=
+  substTVars (fun n => some (σ.getD n (.placeholder default))) res
 
 /--
 Returns the type of `e` in typing context `tctx`.
@@ -1100,23 +1161,16 @@ partial def inferType (tctx : TypingContext) (e : Expr) : ElabM TypeExpr := do
       match tctx.applyNArgs tp a.val.size with
       | .error (n, _) => return panic! s!"{n.size} unexpected arguments to function."
       | .ok (params, res) =>
-        -- The result type of a polymorphic function (a declared function, or
-        -- the constructor or field of a parametric datatype) mentions its type
+        -- The result type of a polymorphic function mentions its type
         -- variables. They stand for what the types of the arguments give.
+        -- An argument that does not fit is reported where the application is
+        -- elaborated; here it binds nothing.
         if !hasTVar res then return res
-        let var? : TypeExpr → Option String
-          | .tvar _ n => if n.isEmpty then none else some n
-          | _ => none
-        let mut σ : Std.HashMap String TypeExpr := {}
-        for (param, arg) in params.toArray.zip a.val do
-          if hasTVar param then
-            if let .expr argExpr := arg then
-              -- An argument whose type does not fit its parameter is reported
-              -- where the argument is checked; here it binds nothing.
-              -- A type variable of the enclosing declaration is a type here.
-              σ := (matchType tctx var? param (← inferType tctx argExpr) σ
-                (bindTVars := true)).getD σ
-        return substTVars (σ[·]?) res
+        let argTypes ← (params.toArray.zip a.val).mapM fun (param, arg) => do
+          match arg with
+          | .expr argExpr => if hasTVar param then some <$> inferType tctx argExpr else pure none
+          | _ => pure none
+        return instResult (instTVars tctx params.toArray argTypes (bindTVars := true)).1 res
     | .type _ _ => panic! "Expected expression instead of type."
   | .fn _ ident => do
     let dm := (← read).dialects
@@ -1140,6 +1194,12 @@ partial def inferType (tctx : TypingContext) (e : Expr) : ElabM TypeExpr := do
            pure default
     return resultType! tctx tp (a.val.size - fnArgCount)
   | .app _ f a => panic! "Invalid app in result of Expr.hnf"
+
+/-- The type of an elaborated expression: the one recorded, or else inferred. -/
+private def exprInfoType (tctx : TypingContext) (info : ExprInfo) : ElabM TypeExpr :=
+  match info.type? with
+  | some tp => pure tp
+  | none => inferType tctx info.expr
 
 /-! ## Field projection -/
 
@@ -1189,7 +1249,11 @@ are taken from explicit type arguments and by matching the types of the
 arguments, and `none` is returned if an argument's type does not have the
 shape its parameter type requires or two of these instantiate a parameter
 differently. With `typecheck on`, a type it returns must agree with the one
-`inferType` gives for `e`.
+`inferType` gives for `e`. Both instantiate the type variables of a global
+function with `instTVars`. They differ in one point: an argument whose type
+is a type variable of the enclosing declaration binds nothing here, where
+`inferType` lets the result name that variable. A type variable has no
+fields, so a projection loses nothing by it.
 -/
 partial def synthType (dialects : DialectMap) (tctx : TypingContext) (e : Expr) :
     Option TypeExpr :=
@@ -1211,20 +1275,11 @@ partial def synthType (dialects : DialectMap) (tctx : TypingContext) (e : Expr) 
     applyN (tp.incIndices (idx + 1)) args.size
   | .fvar _ idx => do
     let (_, .expr tp) ← gctx.vars[idx]? | none
-    let rec go (tp : TypeExpr) (i : Nat) (σ : Std.HashMap String TypeExpr) : Option TypeExpr :=
-      if h : i < args.size then
-        match headExpandTypeAlias gctx tp with
-        | .arrow _ a r => do
-          let σ ←
-            if !hasTVar a then some σ else
-            match argType args[i] with
-            | some t => matchType tctx (fun | .tvar _ n => some n | _ => none) a t σ
-            | none => some σ
-          go r (i + 1) σ
-        | _ => none
-      else
-        some <| substTVars (fun n => some (σ.getD n (.placeholder default))) tp
-    go tp 0 {}
+    let .ok (params, res) := tctx.applyNArgs tp args.size | none
+    if !hasTVar res then return res
+    let (σ, failures) := instTVars tctx params.toArray (args.map argType) (bindTVars := false)
+    guard failures.isEmpty
+    instResult σ res
   | .fn _ ident => do
     let d ← dialects[ident.dialect]?
     let decl ← d.functions[ident.name]?
@@ -1244,7 +1299,7 @@ partial def synthType (dialects : DialectMap) (tctx : TypingContext) (e : Expr) 
       let var? : TypeExpr → Option Nat
         | .bvar _ j => if j < lvl then some (lvl - j - 1) else none
         | _ => none
-      slots ← matchType tctx var? pat t slots
+      slots ← (matchType tctx var? pat t slots).toOption
     let .ok res := expandMacros dialects decl.result fun i => if i < n then args[n - i - 1]? else none
       | none
     let res := Id.run <| res.instTypeM fun ann i =>
@@ -1468,8 +1523,7 @@ partial def elabSyntaxArg
     if success then
       if !typecheck then
         return trees.set argIdx (some tree)
-      let expr := tree.info.asExpr!.expr
-      let inferredType ← inferType tctx expr
+      let inferredType ← exprInfoType tctx tree.info.asExpr!
       let dialects := (← read).dialects
       let resolveArg (i : Nat) : Option Arg := do
           assert! i < argIdx.val
@@ -1489,8 +1543,7 @@ partial def elabSyntaxArg
     if success then
       if !typecheck then
         return trees.set argIdx (some tree)
-      let expr := tree.info.asExpr!.expr
-      let inferredType ← inferType tctx expr
+      let inferredType ← exprInfoType tctx tree.info.asExpr!
       let trees ← unifyTypes isTypeP argIdx
         expectedType tctx astx inferredType trees
       assert! trees[argIdx].isNone
@@ -2102,10 +2155,29 @@ partial def elabExpr (tctx : TypingContext) (stx : Syntax) : ElabM Tree := do
               ⟨e, lvlp⟩
             resultScope := none
           }
-    let args ← runSyntaxElaborator getKind se tctx ⟨args, Eq.refl args.size⟩
+    let (args, success) ← runChecked <|
+      runSyntaxElaborator getKind se tctx ⟨args, Eq.refl args.size⟩
     let e := args.toArray.foldl (init := fvar) fun e t =>
       .app { start := fnLoc.start, stop := t.info.loc.stop } e t.arg
-    let info : ExprInfo := { toElabInfo := einfo, expr := e }
+    -- The type of an application of a global function is computed here, once,
+    -- from the types of the arguments, and two arguments that give a type
+    -- variable different types are reported.
+    let type? ← do
+      let .fvar .. := fvar | pure none
+      if !success || !(← read).typecheck then pure none else
+      let argTys ← (argTypes.toArray.zip args.toArray).mapM fun (param, t) => do
+        match t.info with
+        | .ofExprInfo info => if hasTVar param then some <$> exprInfoType tctx info else pure none
+        | _ => pure none
+      let (σ, failures) := instTVars tctx argTypes.toArray argTys (bindTVars := true)
+      for (i, failure) in failures do
+        if let .conflict k bound actual := failure then
+          let fmt (tp : TypeExpr) := withBindings tctx.bindings (mformat tp)
+          logErrorMF args[i]!.info.loc
+            mf!"Type variable {k} is {fmt bound} for an earlier argument and {fmt actual} here."
+            (globalContext? := some tctx.globalContext)
+      pure (some (if hasTVar r then instResult σ r else r))
+    let info : ExprInfo := { toElabInfo := einfo, expr := e, type? }
     return .node (.ofExprInfo info) args.toArray
   | _ => do
     let some loc := mkSourceRange? stx
