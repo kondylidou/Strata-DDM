@@ -417,8 +417,9 @@ var v : |KeywordTypes|.|ret|;
 #end).program
 
 -- With no type declared under it, the name is undeclared: it does not reach the dialect's type.
+-- The message says how the dialect's type is written.
 /--
-error: Undeclared type or category KeywordTypes.ret.
+error: Undeclared type or category KeywordTypes.ret. Write |KeywordTypes|.|ret| for ret of KeywordTypes.
 -/
 #guard_msgs in
 example := #strata

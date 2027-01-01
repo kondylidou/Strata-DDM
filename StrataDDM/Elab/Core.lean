@@ -259,7 +259,13 @@ def resolveTypeOrCat (loc : SourceRange) (tpId : MaybeQualifiedIdent) : ElabM (O
     match decls[0]? with
     | none => do
       let isSilent := (←read).missingImport
-      logErrorMF loc mf!"Undeclared type or category {name}." (isSilent := isSilent)
+      -- A name with one dot is one name. When its two parts name a dialect and a
+      -- declaration of that dialect, say how the qualified name is written.
+      let hint := match name.splitOn "." with
+        | [d, rest] =>
+          if (m.get rest).any (·.1 == d) then s!" Write |{d}|.|{rest}| for {rest} of {d}." else ""
+        | _ => ""
+      logErrorMF loc mf!"Undeclared type or category {name}.{hint}" (isSilent := isSilent)
       return none
     | some (d, decl) =>
       if let some (candD, _) := decls[1]? then
