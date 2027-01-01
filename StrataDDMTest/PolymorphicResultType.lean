@@ -183,6 +183,42 @@ function first<a>(xs : List (List a)) : a;
 check (s : List (Sequence int)) :: head(first(Cons(Nil(), Cons(s, Nil())))) == 1;
 #end
 
+/-! ## The type parameter an operator infers
+
+When the first argument of `==` leaves part of its type open, the type
+parameter of `==` takes that part from the second argument, so the elaborated
+tree has no placeholder in either order. -/
+
+#guard_msgs in
+def slotPgm :=
+#strata
+program TestPolyResult;
+datatype List (a : Type) { Nil(), Cons(hd : a, tl : List a) };
+datatype Opt (a : Type) { None(), Some(v : a) };
+check <b> (xs : List b) :: Nil() == xs;
+check <b> (xs : List b) :: xs == Nil();
+check (n : int) :: Opt..v(None()) == n;
+check (s : List (List int)) :: Cons(Nil(), Nil()) == s;
+#end
+
+/-- The type parameter of `==` in each `check` of `pgm`. -/
+def eqTypeParams (pgm : StrataDDM.Program) : Array StrataDDM.TypeExpr :=
+  pgm.commands.filterMap fun (cmd : StrataDDM.Operation) =>
+    match (cmd.args[2]? : Option StrataDDM.Arg) with
+    | some (.expr (.app _ (.app _ (.app _ (.fn _ f) (.type tp)) _) _)) =>
+      if f == q`TestPolyResult.eq then some tp else none
+    | _ => none
+
+partial def hasPlaceholder : StrataDDM.TypeExpr → Bool
+  | .tvar _ name => name.isEmpty
+  | .ident _ _ args | .fvar _ _ args => args.any hasPlaceholder
+  | .arrow _ a r => hasPlaceholder a || hasPlaceholder r
+  | .bvar .. => false
+
+/-- info: #[false, false, false, false] -/
+#guard_msgs in
+#eval (eqTypeParams slotPgm).map hasPlaceholder
+
 /-! ## Rejected
 
 With the result type known, a wrong use is reported where it is. -/

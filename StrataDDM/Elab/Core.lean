@@ -406,6 +406,25 @@ partial def checkExpressionType (tctx : TypingContext) (itype rtype : TypeExpr) 
   | _, _ =>
     pure false
 
+/-- Whether `t` contains a placeholder: a type that is not known. -/
+private partial def hasPlaceholder : TypeExpr → Bool
+  | .tvar _ name => name.isEmpty
+  | .ident _ _ args | .fvar _ _ args => args.any hasPlaceholder
+  | .arrow _ a r => hasPlaceholder a || hasPlaceholder r
+  | .bvar .. => false
+
+/-- `t` with each placeholder replaced by what `u` has in its place. -/
+private partial def fillPlaceholders (tctx : TypingContext) (t u : TypeExpr) : TypeExpr :=
+  let fillArgs (as bs : Array TypeExpr) :=
+    if as.size == bs.size then (as.zip bs).map fun (a, b) => fillPlaceholders tctx a b else as
+  match t, tctx.hnf u with
+  | .tvar _ "", _ => u
+  | .ident ann i as, .ident _ j bs => if i == j then .ident ann i (fillArgs as bs) else t
+  | .fvar ann i as, .fvar _ j bs => if i == j then .fvar ann i (fillArgs as bs) else t
+  | .arrow ann a r, .arrow _ b q =>
+    .arrow ann (fillPlaceholders tctx a b) (fillPlaceholders tctx r q)
+  | _, _ => t
+
 mutual
 
 partial def unifyTypeVectors
@@ -508,6 +527,13 @@ partial def unifyTypes
         | panic! "Expected type info"
       if !(← checkExpressionType tctx inferredType info.typeExpr) then
         logErrorMF exprLoc mf!"Expression has type {withBindings tctx.bindings (mformat inferredType)} when {withBindings tctx.bindings (mformat info.typeExpr)} expected." (globalContext? := some tctx.globalContext)
+        return args
+      -- An earlier argument left part of the type open, and this one gives it.
+      -- The two types must be read in the same scope for the parts to combine.
+      if info.isInferred && hasPlaceholder info.typeExpr
+          && info.inputCtx.bindings.size == tctx.bindings.size then
+        let typeExpr := fillPlaceholders tctx info.typeExpr inferredType
+        return args.set typeLevel (some (.node (.ofTypeInfo { info with typeExpr }) #[]))
       pure args
   | .tvar _ _ =>
     -- tvar nodes are passed through without attempting unification
@@ -525,8 +551,8 @@ partial def unifyTypes
       -- left as `none`. This is safe because setting a type parameter slot to a
       -- tvar acts as a placeholder, not a constraint: checkExpressionType treats
       -- tvars as matching any type, so a later argument with a concrete type will
-      -- pass the compatibility check. The slot keeps the tvar; the first binding
-      -- of a slot is never replaced.
+      -- pass the compatibility check. The slot keeps a named tvar; a placeholder
+      -- is filled by the type of a later argument.
       let res ← unifyTypes isTypeP argLevel0 ea tctx exprSyntax inferredType args
       unifyTypes isTypeP argLevel0 er tctx exprSyntax inferredType res
     | .arrow _ ia ir =>
@@ -1039,18 +1065,6 @@ private partial def sameType (tctx : TypingContext) (a b : TypeExpr) : Bool :=
   | .fvar _ i as, .fvar _ j bs => i == j && sameArgs as bs
   | .arrow _ a r, .arrow _ b q => sameType tctx a b && sameType tctx r q
   | _, _ => false
-
-/-- `t` with each placeholder replaced by what `u` has in its place. -/
-private partial def fillPlaceholders (tctx : TypingContext) (t u : TypeExpr) : TypeExpr :=
-  let fillArgs (as bs : Array TypeExpr) :=
-    if as.size == bs.size then (as.zip bs).map fun (a, b) => fillPlaceholders tctx a b else as
-  match t, tctx.hnf u with
-  | .tvar _ "", _ => u
-  | .ident ann i as, .ident _ j bs => if i == j then .ident ann i (fillArgs as bs) else t
-  | .fvar ann i as, .fvar _ j bs => if i == j then .fvar ann i (fillArgs as bs) else t
-  | .arrow ann a r, .arrow _ b q =>
-    .arrow ann (fillPlaceholders tctx a b) (fillPlaceholders tctx r q)
-  | _, _ => t
 
 /-- Why `matchType` could not extend a substitution. -/
 private inductive MatchFailure (κ : Type) where
