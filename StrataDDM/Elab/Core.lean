@@ -276,9 +276,7 @@ def translateQualifiedIdent (t : Tree) : MaybeQualifiedIdent :=
   | q`Init.qualifiedIdentImplicit, 1 => Id.run do
     let .ident _ name := args[0]
       | return panic! "Expected ident"
-    match name.splitOn "." with
-    | [dialect, rest] => .qid { dialect, name := rest }
-    | _ => .name name
+    .name name
   | q`Init.qualifiedIdentExplicit, 2 => Id.run do
     let .ident _ dialect := args[0]
       | return panic! "Expected ident"
@@ -289,18 +287,6 @@ def translateQualifiedIdent (t : Tree) : MaybeQualifiedIdent :=
     .qid { dialect := "Init", name := "Type" }
   | name, _ =>
     panic! s!"Unknown qualified ident {name.fullName}"
-
-/--
-The name of a qualified identifier written without an explicit dialect, as
-written. A binding under this name takes precedence over a dialect's type,
-also where the name has one dot and so reads as `dialect.name`
-(`translateQualifiedIdent`).
--/
-def writtenIdent? (t : Tree) : Option String :=
-  let op := t.info.asOp!.op
-  match op.name, op.args with
-  | q`Init.qualifiedIdentImplicit, #[.ident _ name] => some name
-  | _, _ => none
 
 def asTypeInfo (tree : Tree) : ElabM TypeInfo := do
   match tree.info with
@@ -325,7 +311,7 @@ def translateTypeIdent (elabInfo : ElabInfo) (qualIdentInfo : Tree) (args : Arra
   let tctx := qualIdentInfo.info.inputCtx
   let tpId := translateQualifiedIdent qualIdentInfo
 
-  if let some name := writtenIdent? qualIdentInfo then
+  if let .name name := tpId then
     if let some binding := tctx.lookupVar name then
       return ← resolveTypeBinding tctx loc name binding args
   let some (ident, decl) ← resolveTypeOrCat loc tpId
@@ -812,7 +798,7 @@ def translateBindingKind (tree : Tree) : ElabM BindingKind := do
     let nameLoc := nameTree.info.loc
     let tctx := nameTree.info.inputCtx
     -- First check if the type is in the GlobalContext (for user-defined types like datatypes)
-    if let some name := writtenIdent? nameTree then
+    if let .name name := tpId then
       if let some binding := tctx.lookupVar name then
         let tpArgs ← args.mapM translateTypeExpr
         match binding with

@@ -55,7 +55,7 @@ op say (e : Expression) : Command => "say " e ";\n";
 dialect QuantifierImport;
 import Quantifier;
 
-op shout (e : Quantifier.Expression) : Command => "shout " e ";\n";
+op shout (e : Expression) : Command => "shout " e ";\n";
 
 #end
 
@@ -78,7 +78,7 @@ op field (e : Ident, f : Ident) : Command => "get " e " . " f ";\n";
 dialect AddQuantifier;
 import NoQuantifier;
 
-op ex (x : Ident, b : NoQuantifier.Expression) : NoQuantifier.Expression => "∃ " x " :: " b;
+op ex (x : Ident, b : Expression) : Expression => "∃ " x " :: " b;
 
 #end
 

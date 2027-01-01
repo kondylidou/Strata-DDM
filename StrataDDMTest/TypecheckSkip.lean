@@ -141,7 +141,7 @@ dialect_option typecheck off;
 /--
 error: Could not infer type parameter 2 for TestTCOn.lst_select
 ---
-error: Expression has type Inte when .|| expected.
+error: Expression has type Inte when ||.|| expected.
 -/
 #guard_msgs in
 def typecheckOnFails :=

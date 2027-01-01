@@ -386,8 +386,8 @@ poly (|var| : Type) : |var| -> |var|;
 function g<|function|, |var|>(x : |function| -> |var|) : |var|;
 #end).program
 
--- A name with one dot reads as the qualified name of type `b` in dialect `a`, unless the name
--- is bound: a type variable, or a type the program declares.
+-- A name with one dot is one name, like a name with several: a type variable, or a type the
+-- program declares.
 /--
 info: program KeywordTypes;
 function m<a.b>(x:a.b) : a.b;type_fn c.d;var z : c.d;type_fn e.f(a:Type);var w : e.f c.d;
@@ -402,9 +402,8 @@ type_fn e.f(a : Type);
 var w : e.f c.d;
 #end).program
 
--- A name with one dot that is also the qualified name of a dialect's type: the program's
--- binding takes precedence, and the dialect's type is still reached with the two parts
--- quoted apart.
+-- `KeywordTypes.ret` is the type the program declares under that name. It is not the type `ret`
+-- of the dialect `KeywordTypes`, which is written with the two parts quoted apart.
 /--
 info: program KeywordTypes;
 type_fn KeywordTypes.ret;var y : KeywordTypes.ret;var v : |ret|;
@@ -417,17 +416,18 @@ var y : KeywordTypes.ret;
 var v : |KeywordTypes|.|ret|;
 #end).program
 
--- With no type bound under it, the name is still the qualified one.
+-- With no type declared under it, the name is undeclared: it does not reach the dialect's type.
 /--
-error: Undeclared type or category a.b.
+error: Undeclared type or category KeywordTypes.ret.
 -/
 #guard_msgs in
 example := #strata
 program KeywordTypes;
-var x : a.b;
+var x : KeywordTypes.ret;
 #end
 
--- In a dialect definition too, a type name with one dot denotes the argument declared under it.
+-- In a dialect definition too, a name with one dot is one name: here the argument declared
+-- under it.
 #dialect
 dialect DottedArg;
 op f (|a.b| : Type, x : a.b) : Command => "f " x ";";

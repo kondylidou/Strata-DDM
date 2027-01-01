@@ -515,7 +515,8 @@ instance : ToStrataFormat QualifiedIdent where
       -- The parser reads `Init.Type` through the token `Type`, so it is not pipe-delimited.
       .atom (formatIdent ident.name (if ident == q`Init.Type then {} else c.keywords))
     else
-      .atom f!"{ident.dialect}.{formatIdent ident.name}"
+      -- `|dialect|.|name|` is the form the parser reads as a name qualified by its dialect.
+      .atom f!"|{escapePipeIdent ident.dialect}|.|{escapePipeIdent ident.name}|"
 
 namespace TypeExprF
 

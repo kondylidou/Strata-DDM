@@ -100,14 +100,8 @@ def argLevel? {argc} (argDecls : ArgDeclsMap argc) (name : String) : Option (Fin
 
 end ArgDeclsMap
 
-/--
-The type variable that the type identifier `ident` names, if an earlier
-argument declares it. The name is taken as written, so that it is also found
-where it has one dot and reads as `dialect.name` (`writtenIdent?`).
--/
-def asTypeVar {argc : Nat} (argDecls : ArgDeclsMap argc) (ident : Tree) (argChildren : Array Tree) : ElabM (Option PreType) := do
-  let loc := ident.info.loc
-  if let some name := writtenIdent? ident then
+def asTypeVar {argc : Nat} (argDecls : ArgDeclsMap argc) (loc : SourceRange) (tpId : MaybeQualifiedIdent) (argChildren : Array Tree) : ElabM (Option PreType) := do
+  if let .name name := tpId then
     if let some lvl := argDecls.argLevel? name then
       if !(argDecls.isType lvl) then
         logError loc s!"Expected type."
@@ -143,7 +137,7 @@ def translatePreType {argc : Nat} (argDecls : ArgDeclsMap argc) (tree : Tree) : 
       | return panic! "Invalid arguments to Init.TypeIdent"
     let ident := argChildren[0]
     let tpId := translateQualifiedIdent ident
-    if let some tp ← asTypeVar argDecls ident args then
+    if let some tp ← asTypeVar argDecls ident.info.loc tpId args then
       return tp
     let some (qname, decl) ← resolveTypeOrCat ident.info.loc tpId
       | return default
@@ -219,7 +213,7 @@ partial def translateArgDeclKind {argc} (argDecls : ArgDeclsMap argc) (tree : Tr
     let identTree := argChildren[0]!
     let declLoc := identTree.info.loc
     let tpId := translateQualifiedIdent identTree
-    if let some tp ← asTypeVar argDecls identTree args then
+    if let some tp ← asTypeVar argDecls declLoc tpId args then
       return .type tp
     if declLoc.isNone then
       panic! s!"{repr identTree} missing location information."
