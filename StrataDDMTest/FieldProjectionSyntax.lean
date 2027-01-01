@@ -512,6 +512,37 @@ const s : string;
 " ++ "assert forall (y : Req) :: (old y).keyId == s;
 assert forall (T : Type, y : T) :: (old y).f == s;")
 
+-- Two arguments share a type parameter. The first is of a type variable's
+-- type, so the parameter is that variable, and the later datatype does not
+-- replace it.
+#dialect
+dialect FPChoice;
+import FPBase;
+dialect_option dotProjection on;
+fn choose (tp : Type, a : tp, b : tp) : tp => "choose(" a ", " b ")";
+category TypeVar;
+@[declareTVar(name)]
+op type_var (name : Ident) : TypeVar => name;
+category TypeArgs;
+@[scope(args)]
+op type_args (args : CommaSepBy TypeVar) : TypeArgs => "<" args ">";
+op command_generic (typeArgs : TypeArgs, @[scope(typeArgs)] b : Bindings,
+                    @[scope(b)] e : bool) : Command =>
+  "generic " typeArgs b " :: " e ";\n";
+#end
+
+def choosePrelude := "program FPChoice;
+datatype Inner { mkInner(b : int) };
+"
+
+/-- info: 3:46: choose(y, i) has type T, a type variable, so its fields are not known -/
+#guard_msgs in
+#eval showErrors (choosePrelude ++ "generic <T>(y : T, i : Inner) :: choose(y, i).b == 1;")
+
+/-- info: no errors -/
+#guard_msgs in
+#eval showErrors (choosePrelude ++ "generic <T>(y : T, i : Inner) :: choose(i, y).b == 1;")
+
 /-- info: 3:11: Enum has no field x -/
 #guard_msgs in
 #eval showErrors "program FP;

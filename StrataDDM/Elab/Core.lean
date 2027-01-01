@@ -1079,7 +1079,7 @@ returns the substitution key if `t` is a pattern variable. Type variables,
 including placeholders, in `actual` bind nothing, and other type variables in
 `pat` match anything. With `bindTVars`, a named type variable that is the
 whole of `actual` is bound too, until a later argument gives a type, and only
-a placeholder binds nothing.
+a placeholder binds nothing. Without it, a type variable already in `σ` stays.
 Fails with `shape` if `actual` does not have the shape of `pat`, and with
 `conflict` if a variable already bound in `σ` would be bound to a different
 type. If the bound type and `actual` agree, the binding is kept, with its
@@ -1101,7 +1101,7 @@ private partial def matchType {κ} [BEq κ] [Hashable κ]
     match σ[k]? with
     | some t =>
       let isTVar (tp : TypeExpr) := tctx.hnf tp matches .tvar ..
-      if isTVar t && !isTVar actual then .ok (σ.insert k actual)
+      if bindTVars && isTVar t && !isTVar actual then .ok (σ.insert k actual)
       else if sameType tctx t actual then .ok (σ.insert k (fillPlaceholders tctx t actual))
       else .error (.conflict k t actual)
     | none => .ok (σ.insert k actual)
