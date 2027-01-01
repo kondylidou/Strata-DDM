@@ -87,6 +87,21 @@ op command_check (typeArgs : Option TypeArgs,
                   @[scope(typeArgs)] b : Bindings,
                   @[scope(b)] e : bool) : Command =>
   "check " typeArgs b " :: " e ";\n";
+
+category LocalFn;
+
+@[declareFn(name, b, r)]
+op local_fn (name : Ident,
+             typeArgs : Option TypeArgs,
+             @[scope(typeArgs)] b : Bindings,
+             @[scope(typeArgs)] r : Type) : LocalFn =>
+  "function " name typeArgs b " : " r ";";
+
+op command_check_local (typeArgs : Option TypeArgs,
+                        @[scope(typeArgs)] b : Bindings,
+                        @[scope(b)] f : LocalFn,
+                        @[scope(f)] e : bool) : Command =>
+  "check " typeArgs b " { " f " } :: " e ";\n";
 #end
 
 /-! ## Accepted
@@ -250,6 +265,17 @@ def twoVarsFirstPgm :=
 program TestPolyResult;
 datatype Pair (a : Type, b : Type) { MkPair(fst : a, snd : b) };
 check (p : Pair bool (Sequence int)) :: Pair..fst(p) == 1;
+#end
+
+-- a local polymorphic function: its type variable is not the `U` in scope
+#guard_msgs in
+def localFunctionPgm :=
+#strata
+program TestPolyResult;
+function pick<a>(x : a, y : a) : a;
+check (s : Sequence int) { function same<b>(x : b) : b; } :: head(same(s)) == 1;
+check <U>(u : U) { function same<b>(x : b) : b; } :: pick(same(u), u) == u;
+check <U>(u : U) { function same<b>(x : b) : b; } :: pick(u, same(u)) == u;
 #end
 
 /-! ## Arguments that disagree

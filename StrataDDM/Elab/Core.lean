@@ -1129,10 +1129,11 @@ Also returns each failure with the index of its argument; that argument
 binds nothing.
 -/
 private def instTVars (tctx : TypingContext) (params : Array TypeExpr)
-    (argTypes : Array (Option TypeExpr)) (bindTVars : Bool) :
+    (argTypes : Array (Option TypeExpr)) (bindTVars : Bool)
+    (own : String → Bool := fun _ => true) :
     Std.HashMap String TypeExpr × Array (Nat × MatchFailure String) := Id.run do
   let var? : TypeExpr → Option String
-    | .tvar _ n => if n.isEmpty then none else some n
+    | .tvar _ n => if n.isEmpty || !own n then none else some n
     | _ => none
   let mut σ : Std.HashMap String TypeExpr := {}
   let mut failures := #[]
@@ -1149,8 +1150,23 @@ The result type `res` of a polymorphic function at the instantiation `σ`. A
 type variable that no argument fixes becomes a placeholder: its name belongs
 to the declaration of the function, not to the place of the application.
 -/
-private def instResult (σ : Std.HashMap String TypeExpr) (res : TypeExpr) : TypeExpr :=
-  substTVars (fun n => some (σ.getD n (.placeholder default))) res
+private def instResult (σ : Std.HashMap String TypeExpr) (res : TypeExpr)
+    (own : String → Bool := fun _ => true) : TypeExpr :=
+  substTVars (fun n => if own n then some (σ.getD n (.placeholder default)) else none) res
+
+/-- Whether a type variable named `n` is in scope in `tctx`. -/
+private def tvarInScope (tctx : TypingContext) (n : String) : Bool :=
+  (tctx.map.getD n #[]).any fun i =>
+    match tctx.bindings.toArray[i]? with
+    | some b => (b.kind matches .tvar ..)
+    | none => false
+
+/-- Whether `tp` mentions a named type variable that `p` holds of. -/
+private partial def anyTVar (p : String → Bool) : TypeExpr → Bool
+  | .ident _ _ args | .fvar _ _ args => args.any (anyTVar p)
+  | .arrow _ a r => anyTVar p a || anyTVar p r
+  | .bvar .. => false
+  | .tvar _ n => !n.isEmpty && p n
 
 /--
 Returns the type of `e` in typing context `tctx`.
@@ -1167,7 +1183,19 @@ partial def inferType (tctx : TypingContext) (e : Expr) : ElabM TypeExpr := do
     match b.kind with
     | .expr tp =>
       -- Arguments in the type context
-      return resultType! tctx (tp.incIndices (idx + 1)) a.val.size
+      match tctx.applyNArgs (tp.incIndices (idx + 1)) a.val.size with
+      | .error (n, _) => return panic! s!"{n.size} unexpected arguments to function."
+      | .ok (params, res) =>
+        -- A local polymorphic function: the type variables of its own
+        -- declaration are not in scope here. They stand for what the types of
+        -- the arguments give, as for a global function.
+        let own (n : String) := !tvarInScope tctx n
+        if !anyTVar own res then return res
+        let argTypes ← (params.toArray.zip a.val).mapM fun (param, arg) => do
+          match arg with
+          | .expr argExpr => if anyTVar own param then some <$> inferType tctx argExpr else pure none
+          | _ => pure none
+        return instResult (instTVars tctx params.toArray argTypes (bindTVars := true) own).1 res own
     | _ => panic! "Expected an expression"
   | .fvar _ idx =>
     match tctx.globalContext.kindOf! idx with
